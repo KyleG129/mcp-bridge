@@ -3,7 +3,7 @@
 import { agentDisplay, esc } from "./common.js";
 import { tr } from "../i18n.js";
 import { ICONS } from "../icons.js";
-import type { AgentName, BridgeStatusPayload, DualQuotaPayload } from "../types.js";
+import type { AgentName, BridgeStatusPayload, CustomAgentItem, DualQuotaPayload } from "../types.js";
 
 export function renderConfirmLeaderDialog(params: {
   targetLeader: AgentName;
@@ -67,7 +67,7 @@ export function renderModelConfigDialog(params: {
       `<option value="" ${!selEffort ? "selected" : ""}>${esc(tr("默认推理强度", "Default reasoning effort"))}</option>`,
       ...efforts.map((e) => `<option value="${esc(e)}" ${selEffort === e ? "selected" : ""}>${esc(e.toUpperCase())}</option>`),
     ].join("");
-  } else {
+  } else if (agentId === "codex") {
     const cdx = quotas?.codex;
     const selModel = cdx?.selected_model || "";
     const selEffort = cdx?.selected_effort || "";
@@ -82,6 +82,20 @@ export function renderModelConfigDialog(params: {
     ].join("");
     effortOptions = [
       `<option value="" ${!selEffort ? "selected" : ""}>${esc(tr("跟随默认推理强度", "Use default reasoning effort"))}</option>`,
+      ...efforts.map((e) => `<option value="${esc(e)}" ${selEffort === e ? "selected" : ""}>${esc(e.toUpperCase())}</option>`),
+    ].join("");
+  } else {
+    const extra = quotas?.extra_agents?.[agentId];
+    const selModel = extra?.selected_model || "";
+    const selEffort = extra?.selected_effort || "";
+    const models = extra?.models || [];
+    const efforts = extra?.supported_reasoning_efforts || ["low", "medium", "high"];
+    modelOptions = [
+      `<option value="" ${!selModel ? "selected" : ""}>${esc(tr("跟随客户端默认模型", "Use client default model"))}</option>`,
+      ...models.map((m) => `<option value="${esc(m.id)}" ${selModel === m.id ? "selected" : ""}>${esc(m.display_name || m.id)}</option>`),
+    ].join("");
+    effortOptions = [
+      `<option value="" ${!selEffort ? "selected" : ""}>${esc(tr("默认推理强度", "Default reasoning effort"))}</option>`,
       ...efforts.map((e) => `<option value="${esc(e)}" ${selEffort === e ? "selected" : ""}>${esc(e.toUpperCase())}</option>`),
     ].join("");
   }
@@ -210,6 +224,117 @@ export function renderReworkDialog(params: {
           <div class="dialog-foot">
             <button class="btn" type="button" data-action="close-dialog" ${submitting ? "disabled" : ""}>${esc(tr("取消", "Cancel"))}</button>
             <button class="btn btn-primary" type="submit" ${submitting ? "disabled" : ""}>${esc(submitting ? tr("提交中…", "Submitting…") : tr("确认发起返工", "Start Rework"))}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderCustomAgentDialog(params: {
+  editing: CustomAgentItem | null;
+  submitting: boolean;
+  error: string | null;
+}): string {
+  const { editing, submitting, error } = params;
+  return `
+    <div class="backdrop" data-action="close-dialog">
+      <div class="dialog dialog-lg" role="dialog" aria-modal="true" data-stop-propagation="1">
+        <div class="dialog-head">
+          <h3 class="dialog-title">${esc(editing ? tr("编辑 API 模型成员", "Edit API Model") : tr("添加自定义 API 模型成员", "Add Custom API Model"))}</h3>
+          <button class="icon-btn" type="button" data-action="close-dialog" aria-label="${esc(tr("关闭弹窗", "Close dialog"))}">${ICONS.close}</button>
+        </div>
+        <form id="custom-agent-form" data-agent-id="${esc(editing?.agent_id || "")}">
+          <div class="dialog-body form-stack">
+            <p class="muted" style="margin:0;font-size:12.5px;">
+              ${esc(tr("安全铁律：此处只填写本机环境变量名（如 DEEPSEEK_API_KEY），绝不保存明文 API Key。API 成员在群聊中默认以只读顾问模式参与讨论与审查。", "Security guarantee: enter ONLY an environment variable name (e.g. DEEPSEEK_API_KEY), never a raw key. API models participate in read-only advisory mode."))}
+            </p>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+              <div class="field">
+                <label for="ca-handle">${esc(tr("群聊 @ 句柄（小写字母/数字）", "@Handle (lowercase)"))}</label>
+                <input id="ca-handle" name="handle" class="input mono" value="${esc(editing?.handle || "")}" placeholder="deepseek" required />
+              </div>
+              <div class="field">
+                <label for="ca-name">${esc(tr("显示名称", "Display Name"))}</label>
+                <input id="ca-name" name="display_name" class="input" value="${esc(editing?.display_name || "")}" placeholder="DeepSeek R1" required />
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+              <div class="field">
+                <label for="ca-provider">${esc(tr("接口协议", "API Protocol"))}</label>
+                <select id="ca-provider" name="provider_type" class="select">
+                  <option value="openai_compatible" ${(editing?.provider_type || "openai_compatible") === "openai_compatible" ? "selected" : ""}>OpenAI Compatible</option>
+                  <option value="anthropic" ${editing?.provider_type === "anthropic" ? "selected" : ""}>Anthropic Messages</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ca-model">${esc(tr("模型 ID", "Model ID"))}</label>
+                <input id="ca-model" name="model" class="input mono" value="${esc(editing?.model || "")}" placeholder="deepseek-reasoner" required />
+              </div>
+            </div>
+            <div class="field">
+              <label for="ca-url">${esc(tr("Base URL（远程必须为 https://，本机允许 http://127.0.0.1）", "Base URL (https:// required for remote, http://localhost allowed locally)"))}</label>
+              <input id="ca-url" name="base_url" class="input mono" value="${esc(editing?.base_url || "")}" placeholder="https://api.deepseek.com" required />
+            </div>
+            <div class="field">
+              <label for="ca-env">${esc(tr("API Key 环境变量名（本地 Ollama 可留空）", "API Key Env Var Name (optional for local Ollama)"))}</label>
+              <input id="ca-env" name="api_key_env" class="input mono" value="${esc(editing?.api_key_env || "")}" placeholder="DEEPSEEK_API_KEY" />
+            </div>
+            <div class="field">
+              <label for="ca-sys">${esc(tr("角色提示词（可选）", "System Prompt (Optional)"))}</label>
+              <textarea id="ca-sys" name="system_prompt" class="textarea" rows="2" placeholder="${esc(tr("例如：你擅长架构审查与性能分析，请给出简洁具体的改进建议。", "e.g. Focus on architecture review and edge-case analysis."))}">${esc(editing?.system_prompt || "")}</textarea>
+            </div>
+            ${error ? `<div class="error-banner">${esc(error)}</div>` : ""}
+          </div>
+          <div class="dialog-foot">
+            <button class="btn" type="button" data-action="close-dialog" ${submitting ? "disabled" : ""}>${esc(tr("取消", "Cancel"))}</button>
+            <button class="btn btn-primary" type="submit" ${submitting ? "disabled" : ""}>${esc(submitting ? tr("保存中…", "Saving…") : tr("保存成员", "Save Agent"))}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderNewRoomDialog(params: {
+  status: BridgeStatusPayload | null;
+  submitting: boolean;
+  error: string | null;
+}): string {
+  const { status, submitting, error } = params;
+  const workspaces = status?.workspaces || [];
+  return `
+    <div class="backdrop" data-action="close-dialog">
+      <div class="dialog" role="dialog" aria-modal="true" data-stop-propagation="1">
+        <div class="dialog-head">
+          <h3 class="dialog-title">${esc(tr("新建协作群聊", "New Group Chat Room"))}</h3>
+          <button class="icon-btn" type="button" data-action="close-dialog" aria-label="${esc(tr("关闭弹窗", "Close dialog"))}">${ICONS.close}</button>
+        </div>
+        <form id="new-room-form">
+          <div class="dialog-body form-stack">
+            <div class="field">
+              <label for="nr-title">${esc(tr("群聊名称", "Room Title"))}</label>
+              <input id="nr-title" name="title" class="input" placeholder="${esc(tr("例如：后端重构讨论群", "e.g. Backend Refactor Room"))}" required />
+            </div>
+            <div class="field">
+              <label for="nr-ws">${esc(tr("绑定工作区（可选，仅限白名单）", "Bound Workspace (Optional, Allowlist Only)"))}</label>
+              <select id="nr-ws" name="workspace_path" class="select">
+                <option value="">${esc(tr("暂不绑定（仅讨论）", "None (discussion only)"))}</option>
+                ${workspaces.map((w) => `<option value="${esc(w.canonical_path)}">${esc(w.display_name)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label for="nr-mode">${esc(tr("默认模式", "Default Mode"))}</label>
+              <select id="nr-mode" name="default_mode" class="select">
+                <option value="read-only">${esc(tr("只读讨论（read-only）", "Read-only discussion"))}</option>
+                <option value="workspace-write">${esc(tr("受控写入（workspace-write）", "Controlled workspace write"))}</option>
+              </select>
+            </div>
+            ${error ? `<div class="error-banner">${esc(error)}</div>` : ""}
+          </div>
+          <div class="dialog-foot">
+            <button class="btn" type="button" data-action="close-dialog" ${submitting ? "disabled" : ""}>${esc(tr("取消", "Cancel"))}</button>
+            <button class="btn btn-primary" type="submit" ${submitting ? "disabled" : ""}>${esc(submitting ? tr("创建中…", "Creating…") : tr("创建群聊", "Create Room"))}</button>
           </div>
         </form>
       </div>

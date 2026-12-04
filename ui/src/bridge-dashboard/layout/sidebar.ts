@@ -11,10 +11,17 @@ export function renderSidebar(params: {
   agents: AgentHealthItem[];
   pendingApprovalsCount: number;
   runningTasksCount: number;
+  runningChatCount?: number;
 }): string {
-  const { route, mobileOpen, agents, pendingApprovalsCount, runningTasksCount } = params;
+  const { route, mobileOpen, agents, pendingApprovalsCount, runningTasksCount, runningChatCount = 0 } = params;
   const navItems: { id: RouteId; label: string; icon: string; badge?: number; warn?: boolean }[] = [
     { id: "overview", label: tr("总览", "Overview"), icon: ICONS.overview },
+    {
+      id: "chat",
+      label: tr("协作群聊", "Group Chat"),
+      icon: ICONS.chat,
+      badge: runningChatCount > 0 ? runningChatCount : undefined,
+    },
     { id: "workspaces", label: tr("工作区", "Workspaces"), icon: ICONS.workspaces },
     { id: "tasks", label: tr("任务与执行", "Tasks & Runs"), icon: ICONS.tasks, badge: runningTasksCount > 0 ? runningTasksCount : undefined },
     { id: "changes", label: tr("Git 变更审查", "Git Changes"), icon: ICONS.changes },
@@ -28,8 +35,16 @@ export function renderSidebar(params: {
     { id: "settings", label: tr("设置", "Settings"), icon: ICONS.settings },
   ];
 
-  const agy = agents.find((a) => a.agent_id === "antigravity");
-  const cdx = agents.find((a) => a.agent_id === "codex");
+  const cliAgents = agents.filter((a) => a.agent_kind !== "api");
+  const footerAgents: { name: string; item: AgentHealthItem | undefined }[] =
+    cliAgents.length > 0
+      ? cliAgents.map((a) => ({ name: a.display_name, item: a }))
+      : [
+          { name: "Antigravity", item: agents.find((a) => a.agent_id === "antigravity") },
+          { name: "Codex", item: agents.find((a) => a.agent_id === "codex") },
+          { name: "Claude Code", item: agents.find((a) => a.agent_id === "claude") },
+          { name: "WorkBuddy", item: agents.find((a) => a.agent_id === "workbuddy") },
+        ];
 
   const renderAgentMini = (name: string, item: AgentHealthItem | undefined) => {
     const ok = item ? item.ok : false;
@@ -78,8 +93,7 @@ export function renderSidebar(params: {
       </nav>
       <div class="sidebar-footer">
         <div class="sidebar-footer-title">${esc(tr("运行环境状态", "Runtime Status"))}</div>
-        ${renderAgentMini("Antigravity", agy)}
-        ${renderAgentMini("Codex", cdx)}
+        ${footerAgents.map((a) => renderAgentMini(a.name, a.item)).join("")}
       </div>
     </aside>
   `;

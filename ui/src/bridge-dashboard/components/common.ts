@@ -12,9 +12,15 @@ export function esc(value: unknown): string {
 }
 
 export function agentDisplay(id: string | null | undefined): string {
+  if (!id) return tr("未选择", "Not selected");
   if (id === "antigravity") return "Antigravity";
   if (id === "codex") return "Codex";
-  return tr("未选择", "Not selected");
+  if (id === "claude") return "Claude Code";
+  if (id === "workbuddy") return "WorkBuddy";
+  if (id === "group_chat") return tr("协作群聊", "Group Chat");
+  if (id === "user") return tr("用户", "You");
+  if (id.startsWith("api_")) return id.slice(4);
+  return id;
 }
 
 export function effortDisplay(effort: string | null | undefined): string {

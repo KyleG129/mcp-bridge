@@ -8,6 +8,10 @@ import type {
   BridgeDiffPayload,
   BridgeStatusPayload,
   BridgeTaskItem,
+  ChatMessagesPayload,
+  ChatRoomItem,
+  ChatRoomsPayload,
+  CustomAgentItem,
   DualQuotaPayload,
 } from "./types.js";
 
@@ -32,6 +36,13 @@ async function httpPost<T>(path: string, body: Record<string, unknown>): Promise
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data as T;
+}
+
+async function httpDelete<T>(path: string): Promise<T> {
+  const res = await fetch(path, { method: "DELETE" });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data as T;
@@ -159,5 +170,73 @@ export const bridgeApi = {
     const args: Record<string, unknown> = { approval_id: approvalId, decision };
     if (reason) args.reason = reason;
     return callBackend("bridge_respond_approval", args, () => httpPost("/api/approvals/respond", args));
+  },
+
+  // --- Custom API Agents (HTTP Console) ---
+
+  listCustomAgents(): Promise<{ count: number; agents: CustomAgentItem[] }> {
+    return httpGet<{ count: number; agents: CustomAgentItem[] }>("/api/agents/custom");
+  },
+
+  upsertCustomAgent(payload: {
+    agent_id?: string;
+    handle: string;
+    display_name: string;
+    provider_type: string;
+    base_url: string;
+    model: string;
+    api_key_env: string;
+    system_prompt?: string;
+    enabled?: boolean;
+  }): Promise<CustomAgentItem> {
+    return httpPost<CustomAgentItem>("/api/agents/custom", payload);
+  },
+
+  deleteCustomAgent(agentId: string): Promise<{ deleted: boolean; agent_id: string }> {
+    return httpDelete<{ deleted: boolean; agent_id: string }>(`/api/agents/custom/${encodeURIComponent(agentId)}`);
+  },
+
+  testCustomAgent(agentId: string): Promise<{ ok: boolean; latency_ms?: number; model?: string; preview?: string; error?: string }> {
+    return httpPost(`/api/agents/custom/${encodeURIComponent(agentId)}/test`, {});
+  },
+
+  // --- Multi-Agent Group Chat (HTTP Console) ---
+
+  listChatRooms(): Promise<ChatRoomsPayload> {
+    return httpGet<ChatRoomsPayload>("/api/chat/rooms");
+  },
+
+  createChatRoom(payload: { title: string; workspace_path?: string; default_mode?: string }): Promise<ChatRoomItem> {
+    return httpPost<ChatRoomItem>("/api/chat/rooms", payload);
+  },
+
+  updateChatRoom(
+    roomId: string,
+    payload: { title?: string; workspace_path?: string; default_mode?: string },
+  ): Promise<ChatRoomItem> {
+    return httpPost<ChatRoomItem>(`/api/chat/rooms/${encodeURIComponent(roomId)}/settings`, payload);
+  },
+
+  getChatMessages(roomId: string, limit = 80): Promise<ChatMessagesPayload> {
+    return httpGet<ChatMessagesPayload>(`/api/chat/rooms/${encodeURIComponent(roomId)}/messages?limit=${limit}`);
+  },
+
+  sendChatMessage(
+    roomId: string,
+    payload: { content: string; mode?: string; workspace_path?: string },
+  ): Promise<Record<string, unknown>> {
+    return httpPost(`/api/chat/rooms/${encodeURIComponent(roomId)}/send`, payload);
+  },
+
+  cancelChatMessage(messageId: string): Promise<Record<string, unknown>> {
+    return httpPost(`/api/chat/messages/${encodeURIComponent(messageId)}/cancel`, {});
+  },
+
+  approveHandoff(handoffId: string): Promise<Record<string, unknown>> {
+    return httpPost(`/api/chat/handoffs/${encodeURIComponent(handoffId)}/approve`, {});
+  },
+
+  dismissHandoff(handoffId: string): Promise<Record<string, unknown>> {
+    return httpPost(`/api/chat/handoffs/${encodeURIComponent(handoffId)}/dismiss`, {});
   },
 };

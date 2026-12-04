@@ -1,16 +1,24 @@
 /** Shared TypeScript interfaces matching real BridgeCoordinator API payloads. */
 
-export type RouteId = "overview" | "workspaces" | "tasks" | "changes" | "approvals" | "settings";
-export type AgentName = "antigravity" | "codex";
+export type RouteId = "overview" | "chat" | "workspaces" | "tasks" | "changes" | "approvals" | "settings";
+export type AgentName = "antigravity" | "codex" | "claude" | "workbuddy" | string;
 export type AuditCategory = "all" | "tasks" | "approvals" | "permissions" | "models" | "locks";
 
 export interface AgentHealthItem {
-  agent_id: AgentName | string;
+  agent_id: AgentName;
+  handle?: string;
   display_name: string;
   adapter_type: string;
+  agent_kind?: "cli" | "api";
+  can_write_workspace?: boolean;
+  enabled?: boolean;
   ok: boolean;
   binary_path?: string | null;
   version?: string | null;
+  provider_type?: string;
+  model?: string;
+  api_key_env?: string;
+  env_configured?: boolean;
   health?: {
     configured_default_model?: string | null;
     configured_default_reasoning_effort?: string | null;
@@ -20,6 +28,90 @@ export interface AgentHealthItem {
     error?: string;
     errors?: string[];
   } | null;
+}
+
+export interface CustomAgentItem {
+  agent_id: string;
+  handle: string;
+  display_name: string;
+  provider_type: "openai_compatible" | "anthropic" | string;
+  base_url: string;
+  model: string;
+  api_key_env: string;
+  system_prompt?: string;
+  enabled: boolean;
+  env_configured: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ChatMemberItem {
+  agent_id: string;
+  handle: string;
+  aliases: string[];
+  display_name: string;
+  agent_kind: "cli" | "api";
+  can_write_workspace: boolean;
+  online: boolean;
+  version?: string | null;
+  selected_model?: string | null;
+  provider_type?: string | null;
+  api_key_env?: string | null;
+  env_configured?: boolean | null;
+}
+
+export interface ChatRoomItem {
+  room_id: string;
+  title: string;
+  workspace_path?: string | null;
+  default_mode: "read-only" | "workspace-write" | string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessageItem {
+  message_id: string;
+  room_id: string;
+  sender_type: "user" | "agent" | "system";
+  sender_id: string;
+  sender_name: string;
+  content: string;
+  mentions: string[];
+  task_id?: string | null;
+  mode?: string | null;
+  status: string;
+  model_used?: string | null;
+  error_message?: string | null;
+  diff_files_count: number;
+  duration_ms?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatHandoffItem {
+  handoff_id: string;
+  room_id: string;
+  source_message_id: string;
+  from_agent: string;
+  target_agent: string;
+  suggested_prompt: string;
+  suggested_mode: "read-only" | "workspace-write" | string;
+  status: "pending" | "approved" | "dismissed" | string;
+  dispatched_message_id?: string | null;
+  created_at: string;
+  decided_at?: string | null;
+}
+
+export interface ChatRoomsPayload {
+  rooms: ChatRoomItem[];
+  members: ChatMemberItem[];
+}
+
+export interface ChatMessagesPayload {
+  room: ChatRoomItem;
+  messages: ChatMessageItem[];
+  handoffs: ChatHandoffItem[];
+  members: ChatMemberItem[];
 }
 
 export interface WorkspaceItem {
@@ -194,4 +286,13 @@ export interface DualQuotaPayload {
       fetched_at?: number;
     } | null;
   };
+  extra_agents?: Record<
+    string,
+    {
+      selected_model?: string | null;
+      selected_effort?: string | null;
+      models: { id: string; display_name: string }[];
+      supported_reasoning_efforts?: string[];
+    }
+  >;
 }

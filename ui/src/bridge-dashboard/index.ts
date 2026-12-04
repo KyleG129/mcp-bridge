@@ -7,8 +7,10 @@ import { agentDisplay, esc } from "./components/common.js";
 import { applyDocumentLang, toggleLang, tr } from "./i18n.js";
 import {
   renderConfirmLeaderDialog,
+  renderCustomAgentDialog,
   renderDelegateDialog,
   renderModelConfigDialog,
+  renderNewRoomDialog,
   renderReworkDialog,
 } from "./components/dialogs.js";
 import { renderTaskDetailDrawer, renderWorkspaceDetailDrawer } from "./components/drawers.js";
@@ -16,6 +18,7 @@ import { renderSidebar } from "./layout/sidebar.js";
 import { renderTopbar } from "./layout/topbar.js";
 import { renderApprovalsAuditPage } from "./pages/approvals.js";
 import { renderChangesPage } from "./pages/changes.js";
+import { renderChatFeedInner, renderChatPage, renderMentionPopover } from "./pages/chat.js";
 import { renderOverviewPage } from "./pages/overview.js";
 import { renderSettingsPage } from "./pages/settings.js";
 import { renderTasksPage } from "./pages/tasks.js";
@@ -28,6 +31,11 @@ import type {
   BridgeDiffPayload,
   BridgeStatusPayload,
   BridgeTaskItem,
+  ChatHandoffItem,
+  ChatMemberItem,
+  ChatMessageItem,
+  ChatRoomItem,
+  CustomAgentItem,
   DualQuotaPayload,
   RouteId,
 } from "./types.js";
@@ -37,6 +45,8 @@ type ActiveDialog =
   | { kind: "model-config"; agentId: AgentName }
   | { kind: "delegate" }
   | { kind: "rework"; taskId: string }
+  | { kind: "custom-agent"; editing: CustomAgentItem | null }
+  | { kind: "new-room" }
   | null;
 
 type ActiveDrawer =
@@ -68,6 +78,18 @@ const state: {
   auditFilter: AuditCategory;
   expandedAuditIds: Set<string>;
 
+  // 协作群聊与自定义 API 成员状态
+  customAgents: CustomAgentItem[];
+  chatRooms: ChatRoomItem[];
+  activeRoomId: string | null;
+  chatMessages: ChatMessageItem[];
+  chatHandoffs: ChatHandoffItem[];
+  chatMembers: ChatMemberItem[];
+  chatDraft: string;
+  chatSending: boolean;
+  mentionQuery: string | null;
+  mentionActiveIdx: number;
+
   // 弹窗与抽屉
   dialog: ActiveDialog;
   dialogSubmitting: boolean;
@@ -96,6 +118,17 @@ const state: {
   approvalSubtab: "approvals",
   auditFilter: "all",
   expandedAuditIds: new Set<string>(),
+
+  customAgents: [],
+  chatRooms: [],
+  activeRoomId: null,
+  chatMessages: [],
+  chatHandoffs: [],
+  chatMembers: [],
+  chatDraft: "",
+  chatSending: false,
+  mentionQuery: null,
+  mentionActiveIdx: 0,
 
   dialog: null,
   dialogSubmitting: false,
@@ -132,6 +165,22 @@ function renderActivePage(): string {
         quotasLoading: state.quotasLoading,
         history: state.history,
       });
+    case "chat": {
+      const activeRoom = state.chatRooms.find((r) => r.room_id === state.activeRoomId) || state.chatRooms[0] || null;
+      return renderChatPage({
+        status: state.status,
+        rooms: state.chatRooms,
+        activeRoom,
+        messages: state.chatMessages,
+        handoffs: state.chatHandoffs,
+        members: state.chatMembers,
+        draft: state.chatDraft,
+        sending: state.chatSending,
+        mentionQuery: state.mentionQuery,
+        mentionActiveIdx: state.mentionActiveIdx,
+        isHttp: IS_HTTP,
+      });
+    }
     case "workspaces":
       return renderWorkspacesPage({ status: state.status, history: state.history });
     case "tasks":
@@ -154,7 +203,12 @@ function renderActivePage(): string {
         expandedEventIds: state.expandedAuditIds,
       });
     case "settings":
-      return renderSettingsPage({ status: state.status, quotas: state.quotas });
+      return renderSettingsPage({
+        status: state.status,
+        quotas: state.quotas,
+        customAgents: state.customAgents,
+        isHttp: IS_HTTP,
+      });
     default:
       return "";
   }
@@ -202,6 +256,18 @@ function renderOverlays(): string {
         submitting: state.dialogSubmitting,
         error: state.dialogError,
       });
+    } else if (state.dialog.kind === "custom-agent") {
+      html += renderCustomAgentDialog({
+        editing: state.dialog.editing,
+        submitting: state.dialogSubmitting,
+        error: state.dialogError,
+      });
+    } else if (state.dialog.kind === "new-room") {
+      html += renderNewRoomDialog({
+        status: state.status,
+        submitting: state.dialogSubmitting,
+        error: state.dialogError,
+      });
     }
   }
   if (state.toast) {
@@ -214,6 +280,10 @@ function render(): void {
   const root = document.getElementById("app");
   if (!root) return;
 
+  const runningChatCount = state.chatMessages.filter(
+    (m) => m.sender_type === "agent" && (m.status === "queued" || m.status === "running" || m.status === "waiting_approval"),
+  ).length;
+
   root.innerHTML = `
     <div class="app-shell">
       ${renderSidebar({
@@ -222,6 +292,7 @@ function render(): void {
         agents: state.status?.agents || [],
         pendingApprovalsCount: (state.status?.pending_approvals || []).length,
         runningTasksCount: (state.status?.active_tasks || []).length,
+        runningChatCount,
       })}
       <div class="main-col">
         ${renderTopbar({
@@ -247,22 +318,146 @@ function render(): void {
 
 async function loadCoreData(refreshAgents = false): Promise<void> {
   state.refreshing = true;
-  render();
+  if (state.route !== "chat" || !document.getElementById("chat-composer-input")) {
+    render();
+  }
   try {
     state.globalError = null;
-    const [status, tasksRes, auditRes] = await Promise.all([
+    const [status, tasksRes, auditRes, customRes] = await Promise.all([
       bridgeApi.getStatus(refreshAgents),
       bridgeApi.getTaskHistory(50),
       bridgeApi.getAuditLog(80),
+      IS_HTTP ? bridgeApi.listCustomAgents().catch(() => ({ count: 0, agents: [] })) : Promise.resolve({ count: 0, agents: [] }),
     ]);
     state.status = status;
     state.history = tasksRes.tasks || [];
     state.auditEvents = auditRes.events || [];
+    state.customAgents = customRes.agents || [];
     state.lastSyncedAt = new Date();
   } catch (err) {
     state.globalError = err instanceof Error ? err.message : String(err);
   } finally {
     state.refreshing = false;
+    // Avoid disrupting composer typing while user is in Group Chat
+    const focused = document.activeElement?.id === "chat-composer-input";
+    if (!(state.route === "chat" && focused)) {
+      render();
+    }
+  }
+}
+
+async function loadChatRoomsAndMessages(patchFeedOnly = false): Promise<void> {
+  if (!IS_HTTP) return;
+  try {
+    const roomsRes = await bridgeApi.listChatRooms();
+    state.chatRooms = roomsRes.rooms || [];
+    state.chatMembers = roomsRes.members || [];
+    if (!state.activeRoomId || !state.chatRooms.some((r) => r.room_id === state.activeRoomId)) {
+      state.activeRoomId = state.chatRooms[0]?.room_id || null;
+    }
+    if (state.activeRoomId) {
+      const msgRes = await bridgeApi.getChatMessages(state.activeRoomId, 80);
+      state.chatMessages = msgRes.messages || [];
+      state.chatHandoffs = msgRes.handoffs || [];
+      if (msgRes.members) state.chatMembers = msgRes.members;
+      // Keep activeRoom synced
+      const idx = state.chatRooms.findIndex((r) => r.room_id === msgRes.room.room_id);
+      if (idx >= 0) state.chatRooms[idx] = msgRes.room;
+    }
+    if (patchFeedOnly && state.route === "chat") {
+      const host = document.getElementById("chat-feed-host");
+      if (host) {
+        host.innerHTML = renderChatFeedInner({
+          messages: state.chatMessages,
+          handoffs: state.chatHandoffs,
+          members: state.chatMembers,
+        });
+        return;
+      }
+    }
+    render();
+  } catch (err) {
+    if (!patchFeedOnly) {
+      showToast(`${tr("加载群聊失败：", "Failed to load group chat: ")}${err instanceof Error ? err.message : String(err)}`, true);
+    }
+  }
+}
+
+function activeChatRoom(): ChatRoomItem | null {
+  return state.chatRooms.find((r) => r.room_id === state.activeRoomId) || state.chatRooms[0] || null;
+}
+
+function patchMentionPopover(): void {
+  const host = document.getElementById("mention-popover-host");
+  if (!host) return;
+  const room = activeChatRoom();
+  host.innerHTML = renderMentionPopover({
+    members: state.chatMembers,
+    query: state.mentionQuery,
+    activeIndex: state.mentionActiveIdx,
+    mode: room?.default_mode || "read-only",
+  });
+}
+
+function insertMentionIntoComposer(handle: string, replacePartial = false): void {
+  const ta = document.getElementById("chat-composer-input") as HTMLTextAreaElement | null;
+  if (!ta) {
+    state.chatDraft = `${state.chatDraft}${state.chatDraft && !state.chatDraft.endsWith(" ") ? " " : ""}@${handle} `;
+    render();
+    return;
+  }
+  const val = ta.value;
+  const pos = ta.selectionStart ?? val.length;
+  let nextVal = "";
+  let nextPos = pos;
+  if (replacePartial) {
+    const before = val.slice(0, pos);
+    const after = val.slice(pos);
+    const replaced = before.replace(/@[A-Za-z0-9_-]*$/, `@${handle} `);
+    nextVal = replaced + after;
+    nextPos = replaced.length;
+  } else {
+    const before = val.slice(0, pos);
+    const after = val.slice(pos);
+    const prefix = before && !/\s$/.test(before) ? " " : "";
+    const insertion = `${prefix}@${handle} `;
+    nextVal = before + insertion + after;
+    nextPos = before.length + insertion.length;
+  }
+  ta.value = nextVal;
+  state.chatDraft = nextVal;
+  state.mentionQuery = null;
+  state.mentionActiveIdx = 0;
+  patchMentionPopover();
+  ta.focus();
+  ta.setSelectionRange(nextPos, nextPos);
+}
+
+async function submitChatMessage(): Promise<void> {
+  if (!IS_HTTP || state.chatSending) return;
+  const room = activeChatRoom();
+  if (!room) return;
+  const ta = document.getElementById("chat-composer-input") as HTMLTextAreaElement | null;
+  const content = (ta ? ta.value : state.chatDraft).trim();
+  if (!content) return;
+
+  state.chatSending = true;
+  state.mentionQuery = null;
+  render();
+  try {
+    await bridgeApi.sendChatMessage(room.room_id, {
+      content,
+      mode: room.default_mode,
+      workspace_path: room.workspace_path || "",
+    });
+    state.chatDraft = "";
+    await loadChatRoomsAndMessages(false);
+    const taAfter = document.getElementById("chat-composer-input") as HTMLTextAreaElement | null;
+    if (taAfter) taAfter.focus();
+  } catch (err) {
+    showToast(`${tr("发送失败：", "Send failed: ")}${err instanceof Error ? err.message : String(err)}`, true);
+  } finally {
+    state.chatSending = false;
     render();
   }
 }
@@ -319,7 +514,9 @@ async function openTaskDrawer(taskId: string): Promise<void> {
 function navigate(route: RouteId): void {
   state.route = route;
   state.mobileNavOpen = false;
-  if (route === "changes" && !state.diffTaskId && state.history.length > 0) {
+  if (route === "chat") {
+    void loadChatRoomsAndMessages(false);
+  } else if (route === "changes" && !state.diffTaskId && state.history.length > 0) {
     const withFiles = state.history.find((t) => (t.changed_files_count ?? 0) > 0) || state.history[0];
     if (withFiles) void loadDiffForTask(withFiles.task_id);
   }
@@ -391,7 +588,16 @@ async function mount(): Promise<void> {
     if (!btn) return;
     const action = btn.dataset.action;
 
-    if (action === "navigate") {
+    if (action === "close-dialog") {
+      if (!state.dialogSubmitting) {
+        state.dialog = null;
+        state.dialogError = null;
+        render();
+      }
+    } else if (action === "close-drawer") {
+      state.drawer = null;
+      render();
+    } else if (action === "navigate") {
       navigate((btn.dataset.route as RouteId) || "overview");
     } else if (action === "toggle-lang") {
       toggleLang();
@@ -501,13 +707,165 @@ async function mount(): Promise<void> {
       } catch (err) {
         showToast(`${tr("审批操作失败：", "Approval action failed: ")}${err instanceof Error ? err.message : String(err)}`, true);
       }
+    } else if (action === "open-custom-agent-dialog") {
+      state.dialog = { kind: "custom-agent", editing: null };
+      state.dialogError = null;
+      render();
+    } else if (action === "edit-custom-agent") {
+      const aid = btn.dataset.agentId || "";
+      const found = state.customAgents.find((a) => a.agent_id === aid) || null;
+      state.dialog = { kind: "custom-agent", editing: found };
+      state.dialogError = null;
+      render();
+    } else if (action === "delete-custom-agent") {
+      const aid = btn.dataset.agentId || "";
+      try {
+        await bridgeApi.deleteCustomAgent(aid);
+        await Promise.all([loadCoreData(false), loadChatRoomsAndMessages(false)]);
+        showToast(tr("已删除自定义 API 成员", "Custom API model deleted"));
+      } catch (err) {
+        showToast(`${tr("删除失败：", "Delete failed: ")}${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    } else if (action === "test-custom-agent") {
+      const aid = btn.dataset.agentId || "";
+      showToast(tr("正在测试连接…", "Testing connection…"));
+      try {
+        const res = await bridgeApi.testCustomAgent(aid);
+        if (res.ok) {
+          showToast(tr(`连接成功 (${res.latency_ms ?? 0}ms · ${res.model || ""})`, `Connected (${res.latency_ms ?? 0}ms · ${res.model || ""})`));
+        } else {
+          showToast(`${tr("连接失败：", "Connection failed: ")}${res.error || "error"}`, true);
+        }
+      } catch (err) {
+        showToast(`${tr("测试失败：", "Test failed: ")}${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    } else if (action === "open-new-room-dialog") {
+      state.dialog = { kind: "new-room" };
+      state.dialogError = null;
+      render();
+    } else if (action === "set-room-mode") {
+      const room = activeChatRoom();
+      const mode = btn.dataset.mode === "workspace-write" ? "workspace-write" : "read-only";
+      if (room) {
+        try {
+          await bridgeApi.updateChatRoom(room.room_id, { default_mode: mode });
+          await loadChatRoomsAndMessages(false);
+        } catch (err) {
+          showToast(`${tr("切换模式失败：", "Failed to switch mode: ")}${err instanceof Error ? err.message : String(err)}`, true);
+        }
+      }
+    } else if (action === "insert-mention") {
+      insertMentionIntoComposer(btn.dataset.handle || "", false);
+    } else if (action === "pick-mention") {
+      insertMentionIntoComposer(btn.dataset.handle || "", true);
+    } else if (action === "send-chat") {
+      await submitChatMessage();
+    } else if (action === "cancel-chat-msg") {
+      const mid = btn.dataset.messageId || "";
+      try {
+        await bridgeApi.cancelChatMessage(mid);
+        await loadChatRoomsAndMessages(true);
+        showToast(tr("已取消该成员回复", "Agent reply cancelled"));
+      } catch (err) {
+        showToast(`${tr("取消失败：", "Cancel failed: ")}${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    } else if (action === "approve-handoff") {
+      const hid = btn.dataset.handoffId || "";
+      try {
+        await bridgeApi.approveHandoff(hid);
+        await loadChatRoomsAndMessages(false);
+        showToast(tr("已批准接力并派发任务", "Handoff approved and dispatched"));
+      } catch (err) {
+        showToast(`${tr("接力失败：", "Handoff failed: ")}${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    } else if (action === "dismiss-handoff") {
+      const hid = btn.dataset.handoffId || "";
+      try {
+        await bridgeApi.dismissHandoff(hid);
+        await loadChatRoomsAndMessages(true);
+        showToast(tr("已忽略该接力建议", "Handoff dismissed"));
+      } catch (err) {
+        showToast(`${tr("操作失败：", "Action failed: ")}${err instanceof Error ? err.message : String(err)}`, true);
+      }
     }
   });
 
-  root.addEventListener("change", (ev) => {
-    const sel = (ev.target as HTMLElement | null)?.closest("select[data-action='select-diff-task']") as HTMLSelectElement | null;
-    if (sel && sel.value) {
-      void loadDiffForTask(sel.value);
+  root.addEventListener("input", (ev) => {
+    const ta = ev.target as HTMLTextAreaElement | null;
+    if (!ta || ta.id !== "chat-composer-input") return;
+    state.chatDraft = ta.value;
+    const before = ta.value.slice(0, ta.selectionStart ?? ta.value.length);
+    const m = before.match(/(?:^|[\s(（])@([A-Za-z0-9_-]*)$/);
+    state.mentionQuery = m ? m[1] : null;
+    state.mentionActiveIdx = 0;
+    patchMentionPopover();
+  });
+
+  root.addEventListener("keydown", (ev) => {
+    const ta = ev.target as HTMLTextAreaElement | null;
+    if (!ta || ta.id !== "chat-composer-input") return;
+    if (ev.isComposing) return;
+
+    if (state.mentionQuery !== null) {
+      const opts = Array.from(root.querySelectorAll<HTMLButtonElement>("#mention-popover-host .mention-option"));
+      if (opts.length > 0) {
+        if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          state.mentionActiveIdx = (state.mentionActiveIdx + 1) % opts.length;
+          patchMentionPopover();
+          return;
+        }
+        if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          state.mentionActiveIdx = (state.mentionActiveIdx - 1 + opts.length) % opts.length;
+          patchMentionPopover();
+          return;
+        }
+        if (ev.key === "Enter" || ev.key === "Tab") {
+          ev.preventDefault();
+          const chosen = opts[Math.min(state.mentionActiveIdx, opts.length - 1)]?.dataset.handle;
+          if (chosen) insertMentionIntoComposer(chosen, true);
+          return;
+        }
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          state.mentionQuery = null;
+          patchMentionPopover();
+          return;
+        }
+      }
+    }
+
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      void submitChatMessage();
+    }
+  });
+
+  root.addEventListener("change", async (ev) => {
+    const target = ev.target as HTMLElement | null;
+    const selDiff = target?.closest("select[data-action='select-diff-task']") as HTMLSelectElement | null;
+    if (selDiff && selDiff.value) {
+      void loadDiffForTask(selDiff.value);
+      return;
+    }
+    const selRoom = target?.closest("select[data-action='select-chat-room']") as HTMLSelectElement | null;
+    if (selRoom && selRoom.value) {
+      state.activeRoomId = selRoom.value;
+      await loadChatRoomsAndMessages(false);
+      return;
+    }
+    const selWs = target?.closest("select[data-action='change-room-workspace']") as HTMLSelectElement | null;
+    if (selWs) {
+      const room = activeChatRoom();
+      if (room) {
+        try {
+          await bridgeApi.updateChatRoom(room.room_id, { workspace_path: selWs.value });
+          await loadChatRoomsAndMessages(false);
+        } catch (err) {
+          showToast(`${tr("切换工作区失败：", "Failed to switch workspace: ")}${err instanceof Error ? err.message : String(err)}`, true);
+        }
+      }
     }
   });
 
@@ -528,8 +886,13 @@ async function mount(): Promise<void> {
       try {
         await bridgeApi.setAgentModel(agentId, model, effort);
         if (state.quotas) {
-          state.quotas[agentId].selected_model = model || null;
-          state.quotas[agentId].selected_effort = effort || null;
+          if (agentId === "antigravity" || agentId === "codex") {
+            state.quotas[agentId].selected_model = model || null;
+            state.quotas[agentId].selected_effort = effort || null;
+          } else if (state.quotas.extra_agents?.[agentId]) {
+            state.quotas.extra_agents[agentId].selected_model = model || null;
+            state.quotas.extra_agents[agentId].selected_effort = effort || null;
+          }
         }
         state.dialog = null;
         await loadCoreData(false);
@@ -591,19 +954,75 @@ async function mount(): Promise<void> {
         state.dialogSubmitting = false;
         render();
       }
+    } else if (form.id === "custom-agent-form") {
+      const fd = new FormData(form);
+      const agent_id = form.dataset.agentId || undefined;
+      state.dialogSubmitting = true;
+      state.dialogError = null;
+      render();
+      try {
+        await bridgeApi.upsertCustomAgent({
+          agent_id,
+          handle: String(fd.get("handle") || ""),
+          display_name: String(fd.get("display_name") || ""),
+          provider_type: String(fd.get("provider_type") || "openai_compatible"),
+          base_url: String(fd.get("base_url") || ""),
+          model: String(fd.get("model") || ""),
+          api_key_env: String(fd.get("api_key_env") || ""),
+          system_prompt: String(fd.get("system_prompt") || ""),
+          enabled: true,
+        });
+        state.dialog = null;
+        await Promise.all([loadCoreData(false), loadChatRoomsAndMessages(false)]);
+        showToast(tr("已保存自定义 API 成员", "Custom API model saved"));
+      } catch (err) {
+        state.dialogError = err instanceof Error ? err.message : String(err);
+      } finally {
+        state.dialogSubmitting = false;
+        render();
+      }
+    } else if (form.id === "new-room-form") {
+      const fd = new FormData(form);
+      state.dialogSubmitting = true;
+      state.dialogError = null;
+      render();
+      try {
+        const created = await bridgeApi.createChatRoom({
+          title: String(fd.get("title") || ""),
+          workspace_path: String(fd.get("workspace_path") || ""),
+          default_mode: String(fd.get("default_mode") || "read-only"),
+        });
+        state.dialog = null;
+        state.activeRoomId = created.room_id;
+        state.route = "chat";
+        await loadChatRoomsAndMessages(false);
+        showToast(tr(`已创建群聊「${created.title}」`, `Created room "${created.title}"`));
+      } catch (err) {
+        state.dialogError = err instanceof Error ? err.message : String(err);
+      } finally {
+        state.dialogSubmitting = false;
+        render();
+      }
     }
   });
 
   render();
 
   if (IS_HTTP) {
-    await Promise.all([loadCoreData(false), loadQuotas(false)]);
+    await Promise.all([loadCoreData(false), loadQuotas(false), loadChatRoomsAndMessages(false)]);
     window.setInterval(() => {
       if (!document.hidden && !state.dialog) void loadCoreData(false);
     }, 8000);
     window.setInterval(() => {
       if (!document.hidden) void loadQuotas(false);
     }, 60000);
+    window.setInterval(() => {
+      if (document.hidden || state.route !== "chat") return;
+      const hasActive = state.chatMessages.some(
+        (m) => m.sender_type === "agent" && (m.status === "queued" || m.status === "running" || m.status === "waiting_approval"),
+      );
+      if (hasActive) void loadChatRoomsAndMessages(true);
+    }, 2500);
   } else {
     const app = new App({ name: "双向 AI 编程协作控制台", version: "2.2.0" });
     setMcpApp(app);

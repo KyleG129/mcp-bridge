@@ -9,6 +9,8 @@ function routeTitle(route: RouteId): string {
   switch (route) {
     case "overview":
       return tr("总览", "Overview");
+    case "chat":
+      return tr("协作群聊", "Group Chat");
     case "workspaces":
       return tr("工作区", "Workspaces");
     case "tasks":

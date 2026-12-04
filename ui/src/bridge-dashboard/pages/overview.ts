@@ -182,15 +182,21 @@ function renderAgentStatusCard(params: {
   leader: AgentName | null;
   health?: AgentHealthItem;
   quotas: DualQuotaPayload | null;
+  status: BridgeStatusPayload;
 }): string {
-  const { agentId, title, leader, health, quotas } = params;
+  const { agentId, title, leader, health, quotas, status } = params;
   const isLeader = leader === agentId;
+  const isApi = health?.agent_kind === "api" || agentId.startsWith("api_");
   const online = health ? health.ok : false;
   const versionText = health?.version
     ? agentId === "codex"
       ? health.version.split(" ")[0]
-      : tr(`版本 ${health.version}`, `v${health.version}`)
-    : tr("版本未知", "Version unknown");
+      : isApi
+        ? health.version
+        : tr(`版本 ${health.version}`, `v${health.version}`)
+    : isApi
+      ? tr("API 成员", "API Agent")
+      : tr("未安装 / 离线", "Not installed / Offline");
 
   let modelLabel = tr("跟随默认", "Default");
   let effortLabel = tr("默认", "Default");
@@ -203,13 +209,23 @@ function renderAgentStatusCard(params: {
     modelLabel = found?.display_name || selModel || tr("客户端默认模型", "Client default model");
     effortLabel = effortDisplay(agy?.selected_effort);
     modelCountLabel = agy?.models?.length ? tr(`${agy.models.length} 个可用模型`, `${agy.models.length} models`) : "agy CLI";
-  } else {
+  } else if (agentId === "codex") {
     const cdx = quotas?.codex;
     const selModel = cdx?.selected_model;
     const found = cdx?.models?.find((m) => m.id === selModel);
     modelLabel = found?.display_name || selModel || cdx?.configured_default_model || tr("默认模型", "Default model");
     effortLabel = effortDisplay(cdx?.selected_effort || cdx?.configured_default_reasoning_effort);
     modelCountLabel = cdx?.models?.length ? tr(`${cdx.models.length} 个可用模型`, `${cdx.models.length} models`) : "App Server";
+  } else if (isApi) {
+    modelLabel = health?.model || tr("自定义模型", "Custom model");
+    effortLabel = tr("只读顾问", "Read-only");
+    modelCountLabel = `@${health?.handle || agentId}`;
+  } else {
+    const extra = quotas?.extra_agents?.[agentId];
+    const pref = status.preferences?.[agentId];
+    modelLabel = extra?.selected_model || pref?.model || tr("客户端默认模型", "Client default model");
+    effortLabel = effortDisplay(extra?.selected_effort || pref?.reasoning_effort);
+    modelCountLabel = `@${health?.handle || agentId} · CLI`;
   }
 
   return `
@@ -223,7 +239,15 @@ function renderAgentStatusCard(params: {
           <div class="agent-version">${esc(versionText)}</div>
         </div>
         <div class="agent-badges">
-          ${leader ? (isLeader ? `<span class="badge badge-leader">${esc(tr("主控", "Leader"))}</span>` : `<span class="badge badge-neutral">${esc(tr("执行方", "Executor"))}</span>`) : ""}
+          ${
+            isApi
+              ? '<span class="badge badge-neutral">API</span>'
+              : leader && (agentId === "antigravity" || agentId === "codex")
+                ? isLeader
+                  ? `<span class="badge badge-leader">${esc(tr("主控", "Leader"))}</span>`
+                  : `<span class="badge badge-neutral">${esc(tr("执行方", "Executor"))}</span>`
+                : '<span class="badge badge-neutral">CLI</span>'
+          }
           <span class="badge ${online ? "badge-success" : "badge-danger"}">${esc(online ? tr("在线", "Online") : tr("离线", "Offline"))}</span>
         </div>
       </div>
@@ -234,16 +258,17 @@ function renderAgentStatusCard(params: {
           <div class="meta-value" title="${esc(modelLabel)}">${esc(modelLabel)}</div>
         </div>
         <div>
-          <div class="meta-label">${esc(tr("推理强度", "Reasoning Effort"))}</div>
+          <div class="meta-label">${esc(isApi ? tr("群聊权限", "Chat Role") : tr("推理强度", "Reasoning Effort"))}</div>
           <div class="meta-value">${esc(effortLabel)}</div>
         </div>
       </div>
 
       <div class="agent-card-footer">
-        <button class="btn btn-sm" type="button" data-action="open-model-dialog" data-agent="${agentId}">
-          ${ICONS.sliders}
-          <span>${esc(tr("模型配置", "Configure Model"))}</span>
-        </button>
+        ${
+          isApi
+            ? `<button class="btn btn-sm" type="button" data-action="navigate" data-route="settings">${ICONS.sliders}<span>${esc(tr("成员设置", "Manage"))}</span></button>`
+            : `<button class="btn btn-sm" type="button" data-action="open-model-dialog" data-agent="${esc(agentId)}">${ICONS.sliders}<span>${esc(tr("模型配置", "Configure Model"))}</span></button>`
+        }
         <span class="card-foot-meta num">${esc(modelCountLabel)}</span>
       </div>
     </article>
@@ -342,20 +367,19 @@ export function renderOverviewPage(params: {
         <span class="section-sub">${esc(tr("本地实时连接与默认委派模型", "Live local connections & default delegation models"))}</span>
       </div>
       <div class="agent-grid">
-        ${renderAgentStatusCard({
-          agentId: "antigravity",
-          title: "Antigravity",
-          leader,
-          health: agyHealth,
-          quotas,
-        })}
-        ${renderAgentStatusCard({
-          agentId: "codex",
-          title: "Codex",
-          leader,
-          health: cdxHealth,
-          quotas,
-        })}
+        ${status.agents
+          .filter((a) => a.enabled !== false)
+          .map((a) =>
+            renderAgentStatusCard({
+              agentId: a.agent_id,
+              title: a.display_name,
+              leader,
+              health: a,
+              quotas,
+              status,
+            }),
+          )
+          .join("")}
       </div>
     </section>
 
