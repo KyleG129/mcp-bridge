@@ -255,6 +255,16 @@ class TestChatRoomAndMultiAgent(unittest.TestCase):
                 fetched = _req("GET", f"/api/chat/rooms/{room_id}/messages")
                 self.assertEqual(len(fetched["messages"]), 2)
 
+                # Favorite, rename, and delete a room (audit records must stay intact)
+                room2 = _req("POST", "/api/chat/rooms", {"title": "Temp Room", "default_mode": "read-only"})
+                renamed = _req("POST", f"/api/chat/rooms/{room2['room_id']}/settings", {"title": "Renamed Room", "favorite": True})
+                self.assertEqual(renamed["title"], "Renamed Room")
+                self.assertTrue(renamed["favorite"])
+                del_room = _req("DELETE", f"/api/chat/rooms/{room2['room_id']}")
+                self.assertTrue(del_room["deleted"])
+                audit = _req("GET", "/api/audit?limit=20")
+                self.assertTrue(any(e["event_type"] == "chat_room_deleted" for e in audit["events"]))
+
                 # Delete custom agent via HTTP
                 deleted = _req("DELETE", f"/api/agents/custom/{created['agent_id']}")
                 self.assertTrue(deleted["deleted"])

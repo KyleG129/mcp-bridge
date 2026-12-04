@@ -212,9 +212,13 @@ export const bridgeApi = {
 
   updateChatRoom(
     roomId: string,
-    payload: { title?: string; workspace_path?: string; default_mode?: string },
+    payload: { title?: string; workspace_path?: string; default_mode?: string; favorite?: boolean },
   ): Promise<ChatRoomItem> {
     return httpPost<ChatRoomItem>(`/api/chat/rooms/${encodeURIComponent(roomId)}/settings`, payload);
+  },
+
+  deleteChatRoom(roomId: string): Promise<{ deleted: boolean; room_id: string }> {
+    return httpDelete<{ deleted: boolean; room_id: string }>(`/api/chat/rooms/${encodeURIComponent(roomId)}`);
   },
 
   getChatMessages(roomId: string, limit = 80): Promise<ChatMessagesPayload> {

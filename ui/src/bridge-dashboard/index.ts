@@ -5,12 +5,15 @@ import { extractStructuredPayload } from "../shared.js";
 import { bridgeApi, IS_HTTP, setMcpApp } from "./api.js";
 import { agentDisplay, esc } from "./components/common.js";
 import { applyDocumentLang, toggleLang, tr } from "./i18n.js";
+import { renderActivityPanel, renderActivityPanelInner } from "./components/activity/activity-panel.js";
 import {
   renderConfirmLeaderDialog,
   renderCustomAgentDialog,
   renderDelegateDialog,
+  renderDeleteRoomDialog,
   renderModelConfigDialog,
   renderNewRoomDialog,
+  renderRenameRoomDialog,
   renderReworkDialog,
 } from "./components/dialogs.js";
 import { renderTaskDetailDrawer, renderWorkspaceDetailDrawer } from "./components/drawers.js";
@@ -47,6 +50,8 @@ type ActiveDialog =
   | { kind: "rework"; taskId: string }
   | { kind: "custom-agent"; editing: CustomAgentItem | null }
   | { kind: "new-room" }
+  | { kind: "rename-room"; roomId: string; currentTitle: string }
+  | { kind: "delete-room"; roomId: string; roomTitle: string }
   | null;
 
 type ActiveDrawer =
@@ -54,9 +59,26 @@ type ActiveDrawer =
   | { kind: "workspace"; workspaceId: string }
   | null;
 
+function loadSavedRoomId(): string | null {
+  try {
+    return window.localStorage.getItem("crew_last_room_id") || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastRoomId(roomId: string | null): void {
+  try {
+    if (roomId) window.localStorage.setItem("crew_last_room_id", roomId);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const state: {
   route: RouteId;
   mobileNavOpen: boolean;
+  activityOpen: boolean;
   status: BridgeStatusPayload | null;
   quotas: DualQuotaPayload | null;
   quotasLoading: boolean;
@@ -98,8 +120,9 @@ const state: {
 
   toast: { message: string; isError: boolean } | null;
 } = {
-  route: "overview",
+  route: IS_HTTP ? "chat" : "overview",
   mobileNavOpen: false,
+  activityOpen: typeof window !== "undefined" ? window.innerWidth >= 1400 : true,
   status: null,
   quotas: null,
   quotasLoading: true,
@@ -121,7 +144,7 @@ const state: {
 
   customAgents: [],
   chatRooms: [],
-  activeRoomId: null,
+  activeRoomId: loadSavedRoomId(),
   chatMessages: [],
   chatHandoffs: [],
   chatMembers: [],
@@ -268,6 +291,20 @@ function renderOverlays(): string {
         submitting: state.dialogSubmitting,
         error: state.dialogError,
       });
+    } else if (state.dialog.kind === "rename-room") {
+      html += renderRenameRoomDialog({
+        roomId: state.dialog.roomId,
+        currentTitle: state.dialog.currentTitle,
+        submitting: state.dialogSubmitting,
+        error: state.dialogError,
+      });
+    } else if (state.dialog.kind === "delete-room") {
+      html += renderDeleteRoomDialog({
+        roomId: state.dialog.roomId,
+        roomTitle: state.dialog.roomTitle,
+        submitting: state.dialogSubmitting,
+        error: state.dialogError,
+      });
     }
   }
   if (state.toast) {
@@ -280,9 +317,28 @@ function render(): void {
   const root = document.getElementById("app");
   if (!root) return;
 
+  // Preserve scroll & composer cursor/draft across full re-renders (e.g., EN/中文 toggle!)
+  const prevScrollEl = document.getElementById("chat-scroll-host");
+  const prevScrollTop = prevScrollEl ? prevScrollEl.scrollTop : null;
+  const prevTa = document.getElementById("chat-composer-input") as HTMLTextAreaElement | null;
+  const wasComposerFocused = prevTa !== null && document.activeElement === prevTa;
+  const prevSelStart = prevTa ? prevTa.selectionStart : null;
+  const prevSelEnd = prevTa ? prevTa.selectionEnd : null;
+  if (prevTa) {
+    state.chatDraft = prevTa.value;
+  }
+
   const runningChatCount = state.chatMessages.filter(
     (m) => m.sender_type === "agent" && (m.status === "queued" || m.status === "running" || m.status === "waiting_approval"),
   ).length;
+  const pendingHandoffsCount = state.chatHandoffs.filter((h) => h.status === "pending").length;
+  const activityBadgeCount =
+    runningChatCount +
+    (state.status?.active_tasks || []).length +
+    (state.status?.pending_approvals || []).length +
+    pendingHandoffsCount;
+
+  const isChatRoute = state.route === "chat" && IS_HTTP;
 
   root.innerHTML = `
     <div class="app-shell">
@@ -290,30 +346,76 @@ function render(): void {
         route: state.route,
         mobileOpen: state.mobileNavOpen,
         agents: state.status?.agents || [],
+        rooms: state.chatRooms,
+        activeRoomId: state.activeRoomId,
         pendingApprovalsCount: (state.status?.pending_approvals || []).length,
         runningTasksCount: (state.status?.active_tasks || []).length,
         runningChatCount,
+        isHttp: IS_HTTP,
       })}
       <div class="main-col">
         ${renderTopbar({
           route: state.route,
           refreshing: state.refreshing,
           lastSyncedLabel: formatSyncTime(state.lastSyncedAt),
+          showActivityToggle: isChatRoute,
+          activityOpen: state.activityOpen,
+          activityCount: activityBadgeCount,
         })}
-        <main class="main-scroll">
-          <div class="main-inner">
-            ${
-              state.globalError
-                ? `<div class="error-banner"><span>${esc(tr("数据加载异常：", "Failed to load data: "))}${esc(state.globalError)}</span><button class="btn btn-sm" type="button" data-action="refresh-global">${esc(tr("重试", "Retry"))}</button></div>`
-                : ""
-            }
-            ${renderActivePage()}
+        ${
+          isChatRoute
+            ? `
+          <div class="crew-workspace-body">
+            <main class="crew-chat-main">
+              ${
+                state.globalError
+                  ? `<div style="padding:12px 24px 0;"><div class="error-banner"><span>${esc(tr("数据加载异常：", "Failed to load data: "))}${esc(state.globalError)}</span><button class="btn btn-sm" type="button" data-action="refresh-global">${esc(tr("重试", "Retry"))}</button></div></div>`
+                  : ""
+              }
+              ${renderActivePage()}
+            </main>
+            ${renderActivityPanel({
+              open: state.activityOpen,
+              status: state.status,
+              messages: state.chatMessages,
+              handoffs: state.chatHandoffs,
+              members: state.chatMembers,
+              history: state.history,
+              auditEvents: state.auditEvents,
+            })}
           </div>
-        </main>
+        `
+            : `
+          <main class="main-scroll">
+            <div class="main-inner">
+              ${
+                state.globalError
+                  ? `<div class="error-banner"><span>${esc(tr("数据加载异常：", "Failed to load data: "))}${esc(state.globalError)}</span><button class="btn btn-sm" type="button" data-action="refresh-global">${esc(tr("重试", "Retry"))}</button></div>`
+                  : ""
+              }
+              ${renderActivePage()}
+            </div>
+          </main>
+        `
+        }
       </div>
     </div>
     ${renderOverlays()}
   `;
+
+  if (prevScrollTop !== null) {
+    const nextScrollEl = document.getElementById("chat-scroll-host");
+    if (nextScrollEl) nextScrollEl.scrollTop = prevScrollTop;
+  }
+  if (wasComposerFocused) {
+    const nextTa = document.getElementById("chat-composer-input") as HTMLTextAreaElement | null;
+    if (nextTa) {
+      nextTa.focus();
+      if (prevSelStart !== null && prevSelEnd !== null) {
+        nextTa.setSelectionRange(prevSelStart, prevSelEnd);
+      }
+    }
+  }
 }
 
 async function loadCoreData(refreshAgents = false): Promise<void> {
@@ -355,14 +457,14 @@ async function loadChatRoomsAndMessages(patchFeedOnly = false): Promise<void> {
     if (!state.activeRoomId || !state.chatRooms.some((r) => r.room_id === state.activeRoomId)) {
       state.activeRoomId = state.chatRooms[0]?.room_id || null;
     }
+    saveLastRoomId(state.activeRoomId);
     if (state.activeRoomId) {
       const msgRes = await bridgeApi.getChatMessages(state.activeRoomId, 80);
       state.chatMessages = msgRes.messages || [];
       state.chatHandoffs = msgRes.handoffs || [];
       if (msgRes.members) state.chatMembers = msgRes.members;
-      // Keep activeRoom synced
       const idx = state.chatRooms.findIndex((r) => r.room_id === msgRes.room.room_id);
-      if (idx >= 0) state.chatRooms[idx] = msgRes.room;
+      if (idx >= 0) state.chatRooms[idx] = { ...state.chatRooms[idx], ...msgRes.room };
     }
     if (patchFeedOnly && state.route === "chat") {
       const host = document.getElementById("chat-feed-host");
@@ -372,8 +474,19 @@ async function loadChatRoomsAndMessages(patchFeedOnly = false): Promise<void> {
           handoffs: state.chatHandoffs,
           members: state.chatMembers,
         });
-        return;
       }
+      const actHost = document.getElementById("activity-panel-host");
+      if (actHost) {
+        actHost.innerHTML = renderActivityPanelInner({
+          status: state.status,
+          messages: state.chatMessages,
+          handoffs: state.chatHandoffs,
+          members: state.chatMembers,
+          history: state.history,
+          auditEvents: state.auditEvents,
+        });
+      }
+      if (host) return;
     }
     render();
   } catch (err) {
@@ -429,6 +542,8 @@ function insertMentionIntoComposer(handle: string, replacePartial = false): void
   state.mentionQuery = null;
   state.mentionActiveIdx = 0;
   patchMentionPopover();
+  const sendBtn = document.getElementById("chat-send-btn") as HTMLButtonElement | null;
+  if (sendBtn) sendBtn.disabled = nextVal.trim().length === 0 || state.chatSending;
   ta.focus();
   ta.setSelectionRange(nextPos, nextPos);
 }
@@ -743,6 +858,80 @@ async function mount(): Promise<void> {
       state.dialog = { kind: "new-room" };
       state.dialogError = null;
       render();
+    } else if (action === "open-chat-room") {
+      const rid = btn.dataset.roomId || "";
+      if (rid) {
+        state.activeRoomId = rid;
+        saveLastRoomId(rid);
+        state.route = "chat";
+        state.mobileNavOpen = false;
+        await loadChatRoomsAndMessages(false);
+      }
+    } else if (action === "toggle-room-favorite") {
+      const rid = btn.dataset.roomId || "";
+      const nextFav = btn.dataset.favorite !== "1";
+      if (rid) {
+        try {
+          await bridgeApi.updateChatRoom(rid, { favorite: nextFav });
+          await loadChatRoomsAndMessages(false);
+        } catch (err) {
+          showToast(`${tr("操作失败：", "Action failed: ")}${err instanceof Error ? err.message : String(err)}`, true);
+        }
+      }
+    } else if (action === "open-rename-room-dialog") {
+      const rid = btn.dataset.roomId || "";
+      const found = state.chatRooms.find((r) => r.room_id === rid);
+      if (found) {
+        state.dialog = { kind: "rename-room", roomId: found.room_id, currentTitle: found.title };
+        state.dialogError = null;
+        render();
+      }
+    } else if (action === "open-delete-room-dialog") {
+      const rid = btn.dataset.roomId || "";
+      const found = state.chatRooms.find((r) => r.room_id === rid);
+      if (found) {
+        state.dialog = { kind: "delete-room", roomId: found.room_id, roomTitle: found.title };
+        state.dialogError = null;
+        render();
+      }
+    } else if (action === "confirm-delete-room") {
+      if (state.dialogSubmitting) return;
+      const rid = btn.dataset.roomId || "";
+      state.dialogSubmitting = true;
+      state.dialogError = null;
+      render();
+      try {
+        await bridgeApi.deleteChatRoom(rid);
+        state.dialog = null;
+        if (state.activeRoomId === rid) state.activeRoomId = null;
+        await loadChatRoomsAndMessages(false);
+        showToast(tr("群聊已删除", "Room deleted"));
+      } catch (err) {
+        state.dialogError = err instanceof Error ? err.message : String(err);
+      } finally {
+        state.dialogSubmitting = false;
+        render();
+      }
+    } else if (action === "toggle-activity") {
+      state.activityOpen = !state.activityOpen;
+      render();
+    } else if (action === "trigger-mention-picker") {
+      const ta = document.getElementById("chat-composer-input") as HTMLTextAreaElement | null;
+      if (ta) {
+        const val = ta.value;
+        const pos = ta.selectionStart ?? val.length;
+        const before = val.slice(0, pos);
+        const after = val.slice(pos);
+        const prefix = before && !/\s$/.test(before) ? " " : "";
+        ta.value = `${before}${prefix}@${after}`;
+        state.chatDraft = ta.value;
+        const nextPos = before.length + prefix.length + 1;
+        ta.focus();
+        ta.setSelectionRange(nextPos, nextPos);
+      }
+      state.mentionQuery = "";
+      state.mentionActiveIdx = 0;
+      patchMentionPopover();
     } else if (action === "set-room-mode") {
       const room = activeChatRoom();
       const mode = btn.dataset.mode === "workspace-write" ? "workspace-write" : "read-only";
@@ -794,6 +983,8 @@ async function mount(): Promise<void> {
     const ta = ev.target as HTMLTextAreaElement | null;
     if (!ta || ta.id !== "chat-composer-input") return;
     state.chatDraft = ta.value;
+    const sendBtn = document.getElementById("chat-send-btn") as HTMLButtonElement | null;
+    if (sendBtn) sendBtn.disabled = ta.value.trim().length === 0 || state.chatSending;
     const before = ta.value.slice(0, ta.selectionStart ?? ta.value.length);
     const m = before.match(/(?:^|[\s(（])@([A-Za-z0-9_-]*)$/);
     state.mentionQuery = m ? m[1] : null;
@@ -997,6 +1188,25 @@ async function mount(): Promise<void> {
         state.route = "chat";
         await loadChatRoomsAndMessages(false);
         showToast(tr(`已创建群聊「${created.title}」`, `Created room "${created.title}"`));
+      } catch (err) {
+        state.dialogError = err instanceof Error ? err.message : String(err);
+      } finally {
+        state.dialogSubmitting = false;
+        render();
+      }
+    } else if (form.id === "rename-room-form") {
+      const rid = form.dataset.roomId || "";
+      const fd = new FormData(form);
+      const title = String(fd.get("title") || "").trim();
+      if (!title) return;
+      state.dialogSubmitting = true;
+      state.dialogError = null;
+      render();
+      try {
+        await bridgeApi.updateChatRoom(rid, { title });
+        state.dialog = null;
+        await loadChatRoomsAndMessages(false);
+        showToast(tr("群聊已重命名", "Room renamed"));
       } catch (err) {
         state.dialogError = err instanceof Error ? err.message : String(err);
       } finally {

@@ -341,3 +341,65 @@ export function renderNewRoomDialog(params: {
     </div>
   `;
 }
+
+export function renderRenameRoomDialog(params: {
+  roomId: string;
+  currentTitle: string;
+  submitting: boolean;
+  error: string | null;
+}): string {
+  const { roomId, currentTitle, submitting, error } = params;
+  return `
+    <div class="backdrop" data-action="close-dialog">
+      <div class="dialog" role="dialog" aria-modal="true" data-stop-propagation="1">
+        <div class="dialog-head">
+          <h3 class="dialog-title">${esc(tr("重命名群聊", "Rename Room"))}</h3>
+          <button class="icon-btn" type="button" data-action="close-dialog" aria-label="${esc(tr("关闭弹窗", "Close dialog"))}">${ICONS.close}</button>
+        </div>
+        <form id="rename-room-form" data-room-id="${esc(roomId)}">
+          <div class="dialog-body form-stack">
+            <div class="field">
+              <label for="rr-title">${esc(tr("新名称", "New Title"))}</label>
+              <input id="rr-title" name="title" class="input" value="${esc(currentTitle)}" required />
+            </div>
+            ${error ? `<div class="error-banner">${esc(error)}</div>` : ""}
+          </div>
+          <div class="dialog-foot">
+            <button class="btn" type="button" data-action="close-dialog" ${submitting ? "disabled" : ""}>${esc(tr("取消", "Cancel"))}</button>
+            <button class="btn btn-primary" type="submit" ${submitting ? "disabled" : ""}>${esc(submitting ? tr("保存中…", "Saving…") : tr("保存", "Save"))}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderDeleteRoomDialog(params: {
+  roomId: string;
+  roomTitle: string;
+  submitting: boolean;
+  error: string | null;
+}): string {
+  const { roomId, roomTitle, submitting, error } = params;
+  return `
+    <div class="backdrop" data-action="close-dialog">
+      <div class="dialog" role="dialog" aria-modal="true" data-stop-propagation="1">
+        <div class="dialog-head">
+          <h3 class="dialog-title">${esc(tr("删除群聊确认", "Delete Room"))}</h3>
+          <button class="icon-btn" type="button" data-action="close-dialog" aria-label="${esc(tr("关闭弹窗", "Close dialog"))}">${ICONS.close}</button>
+        </div>
+        <div class="dialog-body">
+          <p style="margin:0 0 10px;">${tr(`确定删除群聊 <strong>${esc(roomTitle)}</strong> 吗？`, `Delete room <strong>${esc(roomTitle)}</strong>?`)}</p>
+          <p class="muted" style="margin:0;font-size:13px;">
+            ${esc(tr("此操作仅移除该群聊记录，绝不会删除任何本地工作区文件、历史任务或安全审计记录。", "This only removes the chat thread. Local workspace files, task records, and security audit logs are never deleted."))}
+          </p>
+          ${error ? `<div class="error-banner" style="margin-top:12px;">${esc(error)}</div>` : ""}
+        </div>
+        <div class="dialog-foot">
+          <button class="btn" type="button" data-action="close-dialog" ${submitting ? "disabled" : ""}>${esc(tr("取消", "Cancel"))}</button>
+          <button class="btn btn-danger" type="button" data-action="confirm-delete-room" data-room-id="${esc(roomId)}" ${submitting ? "disabled" : ""}>${esc(submitting ? tr("删除中…", "Deleting…") : tr("确认删除", "Delete Room"))}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}

@@ -238,7 +238,7 @@ class TestBidirectionalWorkflow(unittest.TestCase):
 
                     with urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
                         html = resp.read().decode("utf-8")
-                        self.assertIn("双向 AI 编程协作控制台", html)
+                        self.assertIn("<title>Crew</title>", html)
                         self.assertIn("--sidebar-bg:#f9f9f9", html.replace(" ", ""))
                         self.assertIn("Microsoft YaHei", html)
 

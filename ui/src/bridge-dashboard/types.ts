@@ -65,6 +65,8 @@ export interface ChatRoomItem {
   title: string;
   workspace_path?: string | null;
   default_mode: "read-only" | "workspace-write" | string;
+  favorite?: boolean;
+  last_message_preview?: string;
   created_at: string;
   updated_at: string;
 }

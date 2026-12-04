@@ -202,6 +202,7 @@ def create_console_server(
                         title=body.get("title"),
                         workspace_path=body.get("workspace_path") if "workspace_path" in body else None,
                         default_mode=body.get("default_mode"),
+                        favorite=bool(body["favorite"]) if "favorite" in body else None,
                     )
                     self._send_json(HTTPStatus.OK, res)
                     return
@@ -240,6 +241,10 @@ def create_console_server(
                 if path.startswith("/api/agents/custom/"):
                     aid = path.split("/")[4]
                     self._send_json(HTTPStatus.OK, coordinator.delete_custom_agent(aid))
+                    return
+                if path.startswith("/api/chat/rooms/"):
+                    rid = path.split("/")[4]
+                    self._send_json(HTTPStatus.OK, coordinator.chat_room.delete_room(rid))
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
             except (ValueError, PermissionError) as exc:

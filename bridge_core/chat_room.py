@@ -174,6 +174,7 @@ class ChatRoomManager:
         title: str | None = None,
         workspace_path: str | None = None,
         default_mode: str | None = None,
+        favorite: bool | None = None,
     ) -> dict[str, Any]:
         room = self.coordinator.store.get_chat_room(room_id)
         if room is None:
@@ -194,9 +195,22 @@ class ChatRoomManager:
             workspace_path=resolved_ws,
             clear_workspace=clear_ws,
             default_mode=default_mode,
+            favorite=favorite,
         )
         assert updated is not None
         return updated
+
+    def delete_room(self, room_id: str) -> dict[str, Any]:
+        room = self.coordinator.store.get_chat_room(room_id)
+        if room is None:
+            raise ValueError(f"Unknown room_id: {room_id}")
+        deleted = self.coordinator.store.delete_chat_room(room_id)
+        self.coordinator.store.append_audit_event(
+            event_type="chat_room_deleted",
+            details={"room_id": room_id, "title": room.get("title")},
+        )
+        self.ensure_default_room()
+        return {"deleted": deleted, "room_id": room_id}
 
     def get_room_messages(self, room_id: str, *, limit: int = 80) -> dict[str, Any]:
         room = self.coordinator.store.get_chat_room(room_id)

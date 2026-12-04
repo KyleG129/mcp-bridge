@@ -30,8 +30,18 @@ export function renderTopbar(params: {
   route: RouteId;
   refreshing: boolean;
   lastSyncedLabel: string;
+  showActivityToggle?: boolean;
+  activityOpen?: boolean;
+  activityCount?: number;
 }): string {
-  const { route, refreshing, lastSyncedLabel } = params;
+  const {
+    route,
+    refreshing,
+    lastSyncedLabel,
+    showActivityToggle = false,
+    activityOpen = false,
+    activityCount = 0,
+  } = params;
   const lang = getLang();
   return `
     <header class="topbar">
@@ -54,6 +64,15 @@ export function renderTopbar(params: {
           ${ICONS.refresh}
           <span>${esc(refreshing ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh"))}</span>
         </button>
+        ${
+          showActivityToggle
+            ? `<button class="btn btn-sm ${activityOpen ? "btn-active-subtle" : ""}" type="button" data-action="toggle-activity" aria-pressed="${activityOpen ? "true" : "false"}" title="${esc(tr("展开或收起 Activity 面板", "Toggle Activity panel"))}">
+                ${ICONS.panelRight}
+                <span>Activity</span>
+                ${activityCount > 0 ? `<span class="nav-count warn" style="margin-left:2px;">${activityCount}</span>` : ""}
+              </button>`
+            : ""
+        }
       </div>
     </header>
   `;

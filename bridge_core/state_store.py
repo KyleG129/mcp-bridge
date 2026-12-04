@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS chat_rooms (
     title TEXT NOT NULL,
     workspace_path TEXT,
     default_mode TEXT NOT NULL DEFAULT 'read-only',
+    favorite INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -237,6 +238,10 @@ class BridgeStateStore:
             conn = self._connect()
             try:
                 conn.executescript(_SCHEMA_SQL)
+                # Additive column migration for existing databases created before `favorite` existed.
+                cols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_rooms)").fetchall()}
+                if "favorite" not in cols:
+                    conn.execute("ALTER TABLE chat_rooms ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
             finally:
                 conn.close()
 
@@ -835,12 +840,32 @@ class BridgeStateStore:
     def get_chat_room(self, room_id: str) -> dict[str, Any] | None:
         with self.read_conn() as conn:
             row = conn.execute("SELECT * FROM chat_rooms WHERE room_id = ?", (room_id,)).fetchone()
-            return dict(row) if row else None
+            if row is None:
+                return None
+            item = dict(row)
+            item["favorite"] = bool(item.get("favorite", 0))
+            return item
 
     def list_chat_rooms(self) -> list[dict[str, Any]]:
         with self.read_conn() as conn:
-            rows = conn.execute("SELECT * FROM chat_rooms ORDER BY updated_at DESC, created_at ASC").fetchall()
-            return [dict(r) for r in rows]
+            rows = conn.execute(
+                """
+                SELECT r.*,
+                       (SELECT m.content FROM chat_messages m
+                        WHERE m.room_id = r.room_id AND length(trim(m.content)) > 0
+                        ORDER BY m.rowid DESC LIMIT 1) AS last_message_preview
+                FROM chat_rooms r
+                ORDER BY r.favorite DESC, r.updated_at DESC, r.created_at ASC
+                """
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                item["favorite"] = bool(item.get("favorite", 0))
+                preview = str(item.get("last_message_preview") or "").strip().replace("\n", " ")
+                item["last_message_preview"] = preview[:80] if preview else ""
+                out.append(item)
+            return out
 
     def update_chat_room(
         self,
@@ -849,6 +874,7 @@ class BridgeStateStore:
         title: str | None = None,
         workspace_path: str | None = None,
         default_mode: str | None = None,
+        favorite: bool | None = None,
         clear_workspace: bool = False,
     ) -> dict[str, Any] | None:
         fields: list[str] = ["updated_at = ?"]
@@ -864,12 +890,23 @@ class BridgeStateStore:
         if default_mode is not None:
             fields.append("default_mode = ?")
             params.append(default_mode)
+        if favorite is not None:
+            fields.append("favorite = ?")
+            params.append(1 if favorite else 0)
         params.append(room_id)
         with self.transaction() as conn:
             cur = conn.execute(f"UPDATE chat_rooms SET {', '.join(fields)} WHERE room_id = ?", params)
             if cur.rowcount == 0:
                 return None
         return self.get_chat_room(room_id)
+
+    def delete_chat_room(self, room_id: str) -> bool:
+        """Delete a chat room and its chat messages/handoffs only (NEVER touches workspace files, tasks, or audit_events)."""
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM chat_handoffs WHERE room_id = ?", (room_id,))
+            conn.execute("DELETE FROM chat_messages WHERE room_id = ?", (room_id,))
+            cur = conn.execute("DELETE FROM chat_rooms WHERE room_id = ?", (room_id,))
+            return cur.rowcount > 0
 
     def create_chat_message(
         self,
