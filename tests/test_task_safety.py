@@ -16,14 +16,24 @@ from codex_mcp.telemetry import TelemetryStore
 
 class TaskSafetyTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
         self.client = CodexAppServerClient()
         self.client._jobs_path = Path(self.tmp) / 'jobs.json'
         self.client._jobs.clear()
         self.client._finished_jobs.clear()
         self.client._job_events.clear()
         self.client.telemetry = TelemetryStore(Path(self.tmp) / 'telemetry.jsonl')
-        self.addCleanup(self.client.shutdown)
+        self.addCleanup(self._cleanup_client)
+
+    def _cleanup_client(self):
+        self.client.shutdown()
+        # Allow detached worker threads to finish post-terminal telemetry flush before Windows rmtree.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            with self.client.telemetry._lock:
+                if not self.client.telemetry._active:
+                    break
+            time.sleep(0.01)
 
     def wait_done(self, job_id):
         deadline = time.monotonic() + 3
