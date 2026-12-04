@@ -42,3 +42,4 @@ jobs:
         run: |
           test -s ui/dist/sidebar.html
           test -s ui/dist/dashboard.html
+          test -s ui/dist/bridge-dashboard.html

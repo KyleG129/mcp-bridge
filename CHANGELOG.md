@@ -1,6 +1,22 @@
 # Changelog
 
-All notable changes to `antigravity-codex-mcp` will be documented in this file.
+All notable changes to **Crew / MCP Bridge** will be documented in this file.
+
+## [3.0.0] - 2026-12-04
+
+### Added
+- **Crew Multi-Agent Workspace & `@mention` Group Chat**:
+  - 4 built-in official CLI agents: **Antigravity (`@antigravity`)**, **Codex (`@codex`)**, **Claude Code (`@claude`)**, and **WorkBuddy (`@workbuddy`)**.
+  - **Custom Read-Only API Agents**: Bring OpenAI-compatible (DeepSeek, Qwen, Ollama, etc.) or Anthropic models via environment variable names only (`can_write_workspace = false`, never storing plaintext keys).
+  - Parallel read-only mentions (`@all` allowed in read-only mode), serialized workspace-write mentions backed by cross-process `WorkspaceLockManager` & `GitAuditor`, and user-confirmed `[HANDOFF]` suggestions.
+- **WorkBuddy Live Bundled CLI Discovery & `workbuddy-switch` Sync**:
+  - Automatically discovers standalone CodeBuddy CLI or WorkBuddy Desktop's bundled official CLI (reading install directory paths only, zero credential/token extraction) so account switches sync automatically on the next turn.
+- **Crew Context Manager v1 & Context Inspector**:
+  - Zero-LLM-call optimizations first: `prune_tool_output` (preserves head/tail/errors/security alerts without mutating raw logs) and deterministic versioned `room_summaries` (`compact_room` never deletes raw chat history).
+  - Layered L0–L4 prompt assembly with deduplication, token-budget-aware recent history, structured `build_handoff_brief`, and `Light / Balanced / Deep` Context Modes.
+  - Local room slash commands (`/context`, `/compact`, `/context light|balanced|deep`) and collapsible **Context Inspector** inside the right Activity panel (distinguishing reported vs estimated tokens and showing `Unknown` honestly without faking percentages).
+- **Crew 3-Column ChatGPT-Style Bilingual Console (`EN / 中文`)**:
+  - Monochrome Crew triad mark & framed official agent avatars, Recent Rooms management (star/rename/delete), Markdown rendering with one-click code copy, collapsible Activity panel, and full compatibility with all 18 `bridge_*` + 15 `codex_*` MCP tools.
 
 ## [2.2.0] - 2026-12-02
 
