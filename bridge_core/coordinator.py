@@ -12,8 +12,10 @@ from typing import Any
 import uuid
 
 from antigravity_mcp.client import AntigravityAdapter
+from bridge_core.api_agent import ApiAgentAdapter, validate_custom_agent_spec
 from bridge_core.approval_manager import ApprovalManager
 from bridge_core.audit import GitAuditor, run_workspace_test_command
+from bridge_core.chat_room import ChatRoomManager
 from bridge_core.config import load_bridge_config, setup_bridge_logger
 from bridge_core.models import (
     AgentAdapter,
@@ -30,8 +32,10 @@ from bridge_core.task_brief import build_rework_brief, ensure_structured_task_br
 from bridge_core.task_router import RoutingError, TaskRouter
 from bridge_core.workspace_guard import WorkspaceGuard
 from bridge_core.workspace_lock import WorkspaceLockError, WorkspaceLockManager, is_pid_alive
+from claude_mcp.adapter import ClaudeCodeAdapter
 from codex_mcp.adapter import CodexAdapter
 from codex_mcp.client import CodexAppServerClient, MAX_SAFE_WAIT_SEC
+from workbuddy_mcp.adapter import WorkBuddyAdapter
 
 
 _TEST_WEAKEN_RE = re.compile(
@@ -57,6 +61,8 @@ class BridgeCoordinator:
         self.logger = setup_bridge_logger("bridge", self.config.logs_dir / "bridge.log")
         self.codex_logger = setup_bridge_logger("codex", self.config.logs_dir / "codex.log")
         self.agy_logger = setup_bridge_logger("antigravity", self.config.logs_dir / "antigravity.log")
+        self.claude_logger = setup_bridge_logger("claude", self.config.logs_dir / "claude.log")
+        self.workbuddy_logger = setup_bridge_logger("workbuddy", self.config.logs_dir / "workbuddy.log")
 
         self.store = BridgeStateStore(self.config.db_path)
         self._config_mtime_ns: int | None = (
@@ -82,6 +88,7 @@ class BridgeCoordinator:
         self.codex_client = codex_client or CodexAppServerClient(codex_exe=self.config.agents.codex_bin)
         if adapters is not None:
             self.adapters = dict(adapters)
+            self._builtin_agent_ids = set(self.adapters.keys())
         else:
             self.adapters = {
                 AgentId.CODEX.value: CodexAdapter(
@@ -97,13 +104,24 @@ class BridgeCoordinator:
                     use_sandbox=self.config.security.antigravity_sandbox,
                     logger=self.agy_logger,
                 ),
+                AgentId.CLAUDE.value: ClaudeCodeAdapter(
+                    explicit_exe=self.config.agents.claude_bin,
+                    logger=self.claude_logger,
+                ),
+                AgentId.WORKBUDDY.value: WorkBuddyAdapter(
+                    explicit_exe=self.config.agents.workbuddy_bin,
+                    logger=self.workbuddy_logger,
+                ),
             }
+            self._builtin_agent_ids = set(self.adapters.keys())
 
         self._runtime_lock = threading.Lock()
         self._task_events: dict[str, threading.Event] = {}
         self._cancelled_tasks: set[str] = set()
 
+        self.reload_custom_agents()
         self._register_agents_metadata()
+        self.chat_room = ChatRoomManager(self)
         self.recover_on_startup()
 
     def _register_agents_metadata(self) -> None:
@@ -164,11 +182,116 @@ class BridgeCoordinator:
     def select_leader(self, leader: str, *, initiated_by: str = "user") -> dict[str, Any]:
         return self.router.select_leader(leader, initiated_by=initiated_by)
 
+    def reload_custom_agents(self) -> None:
+        """Synchronize dynamic custom API adapters from SQLite into self.adapters."""
+        with self._runtime_lock:
+            for existing_id in list(self.adapters.keys()):
+                if existing_id not in self._builtin_agent_ids:
+                    self.adapters.pop(existing_id, None)
+            for spec in self.store.list_custom_agents(enabled_only=False):
+                adapter = ApiAgentAdapter(spec)
+                self.adapters[adapter.agent_id] = adapter
+
+    def list_custom_agents(self) -> dict[str, Any]:
+        specs = self.store.list_custom_agents(enabled_only=False)
+        items: list[dict[str, Any]] = []
+        for s in specs:
+            adapter = ApiAgentAdapter(s)
+            items.append(
+                {
+                    **s,
+                    "env_configured": adapter.env_configured(),
+                }
+            )
+        return {"count": len(items), "agents": items}
+
+    def upsert_custom_agent(
+        self,
+        *,
+        handle: str,
+        display_name: str,
+        provider_type: str,
+        base_url: str,
+        model: str,
+        api_key_env: str,
+        system_prompt: str | None = None,
+        enabled: bool = True,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean = validate_custom_agent_spec(
+            handle=handle,
+            display_name=display_name,
+            provider_type=provider_type,
+            base_url=base_url,
+            model=model,
+            api_key_env=api_key_env,
+        )
+        aid = (agent_id or "").strip() or f"api_{clean['handle']}"
+        saved = self.store.upsert_custom_agent(
+            agent_id=aid,
+            handle=clean["handle"],
+            display_name=clean["display_name"],
+            provider_type=clean["provider_type"],
+            base_url=clean["base_url"],
+            model=clean["model"],
+            api_key_env=clean["api_key_env"],
+            system_prompt=system_prompt,
+            enabled=enabled,
+        )
+        self.reload_custom_agents()
+        adapter = self.adapters.get(aid)
+        if adapter is not None:
+            health = adapter.health_check()
+            self.store.upsert_agent(
+                agent_id=aid,
+                display_name=adapter.display_name,
+                adapter_type=adapter.adapter_type,
+                binary_path=health.get("binary_path"),
+                version=health.get("version"),
+                enabled=enabled,
+                health=health,
+            )
+        self.store.append_audit_event(
+            event_type="custom_agent_saved",
+            agent_id=aid,
+            details={
+                "handle": clean["handle"],
+                "provider_type": clean["provider_type"],
+                "model": clean["model"],
+                "api_key_env": clean["api_key_env"],
+                "enabled": enabled,
+            },
+        )
+        return {**saved, "env_configured": ApiAgentAdapter(saved).env_configured()}
+
+    def delete_custom_agent(self, agent_id: str) -> dict[str, Any]:
+        aid = (agent_id or "").strip()
+        if aid in self._builtin_agent_ids:
+            raise ValueError(f"Cannot delete built-in agent '{aid}'.")
+        deleted = self.store.delete_custom_agent(aid)
+        if not deleted:
+            raise ValueError(f"Unknown custom agent '{aid}'.")
+        self.reload_custom_agents()
+        self.store.append_audit_event(
+            event_type="custom_agent_deleted",
+            agent_id=aid,
+            details={"agent_id": aid},
+        )
+        return {"deleted": True, "agent_id": aid}
+
+    def test_custom_agent(self, agent_id: str) -> dict[str, Any]:
+        aid = (agent_id or "").strip()
+        adapter = self.adapters.get(aid)
+        if not isinstance(adapter, ApiAgentAdapter):
+            raise ValueError(f"Unknown custom API agent '{aid}'.")
+        return adapter.test_connection()
+
     def list_agents(self, *, refresh: bool = False) -> dict[str, Any]:
         agents_out: list[dict[str, Any]] = []
         stored_by_id = {a["agent_id"]: a for a in self.store.list_agents()}
-        for agent_id, adapter in self.adapters.items():
-            if refresh or not stored_by_id.get(agent_id, {}).get("health"):
+        for agent_id, adapter in list(self.adapters.items()):
+            is_api = isinstance(adapter, ApiAgentAdapter)
+            if refresh or is_api or not stored_by_id.get(agent_id, {}).get("health"):
                 health = adapter.health_check()
                 self.store.upsert_agent(
                     agent_id=agent_id,
@@ -176,22 +299,30 @@ class BridgeCoordinator:
                     adapter_type=adapter.adapter_type,
                     binary_path=health.get("binary_path"),
                     version=health.get("version"),
-                    enabled=True,
+                    enabled=bool(getattr(adapter, "enabled", True)),
                     health=health,
                 )
             else:
                 health = stored_by_id[agent_id]["health"]
-            agents_out.append(
-                {
-                    "agent_id": agent_id,
-                    "display_name": adapter.display_name,
-                    "adapter_type": adapter.adapter_type,
-                    "ok": bool(health.get("ok")) if isinstance(health, dict) else False,
-                    "binary_path": health.get("binary_path") if isinstance(health, dict) else None,
-                    "version": health.get("version") if isinstance(health, dict) else None,
-                    "health": health,
-                }
-            )
+            entry: dict[str, Any] = {
+                "agent_id": agent_id,
+                "handle": getattr(adapter, "handle", "") or agent_id,
+                "display_name": adapter.display_name,
+                "adapter_type": adapter.adapter_type,
+                "agent_kind": getattr(adapter, "agent_kind", "api" if is_api else "cli"),
+                "can_write_workspace": bool(getattr(adapter, "can_write_workspace", not is_api)),
+                "enabled": bool(getattr(adapter, "enabled", True)),
+                "ok": bool(health.get("ok")) if isinstance(health, dict) else False,
+                "binary_path": health.get("binary_path") if isinstance(health, dict) else None,
+                "version": health.get("version") if isinstance(health, dict) else None,
+                "health": health,
+            }
+            if is_api:
+                entry["provider_type"] = adapter.provider_type
+                entry["model"] = adapter.model
+                entry["api_key_env"] = adapter.api_key_env
+                entry["env_configured"] = adapter.env_configured()
+            agents_out.append(entry)
         return {
             "leader_agent": self.router.get_leader(),
             "agents": agents_out,
@@ -237,7 +368,18 @@ class BridgeCoordinator:
 
     def get_agent_preferences(self) -> dict[str, dict[str, str | None]]:
         out: dict[str, dict[str, str | None]] = {}
-        for agent_id in (AgentId.ANTIGRAVITY.value, AgentId.CODEX.value):
+        ids = list(
+            dict.fromkeys(
+                [
+                    AgentId.ANTIGRAVITY.value,
+                    AgentId.CODEX.value,
+                    AgentId.CLAUDE.value,
+                    AgentId.WORKBUDDY.value,
+                    *self.adapters.keys(),
+                ]
+            )
+        )
+        for agent_id in ids:
             out[agent_id] = {
                 "model": self.store.get_state(f"selected_model_{agent_id}") or None,
                 "reasoning_effort": self.store.get_state(f"selected_effort_{agent_id}") or None,
@@ -252,8 +394,14 @@ class BridgeCoordinator:
         reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
         normalized = (agent_id or "").strip().lower()
-        if normalized not in {AgentId.ANTIGRAVITY.value, AgentId.CODEX.value}:
-            raise ValueError(f"Invalid agent_id '{agent_id}'. Must be 'antigravity' or 'codex'.")
+        valid_cli = {
+            AgentId.ANTIGRAVITY.value,
+            AgentId.CODEX.value,
+            AgentId.CLAUDE.value,
+            AgentId.WORKBUDDY.value,
+        }
+        if normalized not in valid_cli and normalized not in self.adapters:
+            raise ValueError(f"Invalid agent_id '{agent_id}'.")
         clean_model = model.strip() if isinstance(model, str) and model.strip() else ""
         clean_effort = reasoning_effort.strip() if isinstance(reasoning_effort, str) and reasoning_effort.strip() else ""
         self.store.set_state(f"selected_model_{normalized}", clean_model)
@@ -330,6 +478,20 @@ class BridgeCoordinator:
                 "models_error": cdx_models.get("error"),
                 "quota": cdx_quota,
             },
+            "extra_agents": {
+                aid: {
+                    "selected_model": prefs.get(aid, {}).get("model"),
+                    "selected_effort": prefs.get(aid, {}).get("reasoning_effort"),
+                    "models": (self.adapters[aid].list_models().get("models") or []) if aid in self.adapters else [],
+                    "supported_reasoning_efforts": (
+                        self.adapters[aid].list_models().get("supported_reasoning_efforts") or []
+                    )
+                    if aid in self.adapters
+                    else [],
+                }
+                for aid in (AgentId.CLAUDE.value, AgentId.WORKBUDDY.value)
+                if aid in self.adapters
+            },
         }
 
     def get_status(self, *, refresh_agents: bool = False) -> dict[str, Any]:
@@ -360,7 +522,9 @@ class BridgeCoordinator:
 
     def run_doctor(self) -> dict[str, Any]:
         agents = self.list_agents(refresh=True)["agents"]
-        all_ok = all(a["ok"] for a in agents)
+        core_ids = {AgentId.ANTIGRAVITY.value, AgentId.CODEX.value}
+        core_agents = [a for a in agents if a["agent_id"] in core_ids]
+        all_ok = all(a["ok"] for a in (core_agents or agents))
         return {
             "ok": all_ok,
             "leader_agent": self.router.get_leader(),
@@ -370,6 +534,231 @@ class BridgeCoordinator:
             "registered_workspaces": len(self.workspace_guard.registered_workspaces),
             "agents": agents,
         }
+
+    def run_direct_agent_task(
+        self,
+        *,
+        agent_id: str,
+        workspace: str | None,
+        prompt: str,
+        mode: str = "read-only",
+        initiated_by: str = "group_chat",
+        timeout_sec: float | None = None,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        lock_wait_timeout_sec: float | None = None,
+        on_task_created: Callable[[str], None] | None = None,
+        progress_hook: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Run a user-initiated task directly on any registered agent (CLI or API) with full security."""
+        adapter = self.adapters.get(agent_id)
+        if adapter is None:
+            raise ValueError(f"Unknown agent '{agent_id}'.")
+
+        effective_mode = (mode or TaskMode.READ_ONLY.value).strip()
+        if effective_mode not in {TaskMode.READ_ONLY.value, TaskMode.WORKSPACE_WRITE.value}:
+            raise ValueError("mode must be 'read-only' or 'workspace-write'.")
+        if effective_mode == TaskMode.WORKSPACE_WRITE.value and not getattr(adapter, "can_write_workspace", True):
+            raise PermissionError(f"Agent '{agent_id}' is read-only and cannot modify workspace files.")
+
+        workspace_id = "ws_none"
+        canonical_workspace = str(Path.cwd())
+        has_workspace = False
+        if workspace and workspace.strip():
+            self._maybe_reload_workspaces()
+            workspace_id, canonical_workspace = self.workspace_guard.resolve_workspace(workspace.strip())
+            has_workspace = True
+        elif effective_mode == TaskMode.WORKSPACE_WRITE.value:
+            raise ValueError("workspace-write mode requires a registered allowlisted workspace.")
+
+        pcheck = self.permission_manager.check_prompt_for_forbidden_intent(prompt)
+        if pcheck.action == "deny":
+            self.store.append_audit_event(
+                event_type="delegation_denied",
+                agent_id=agent_id,
+                details={"source": initiated_by, "workspace": canonical_workspace if has_workspace else None, "rule": pcheck.matched_rule, "reason": pcheck.reason},
+            )
+            raise PermissionError(pcheck.reason)
+
+        prefs = self.get_agent_preferences().get(agent_id, {})
+        effective_model = model or prefs.get("model") or getattr(adapter, "model", None)
+        effective_effort = reasoning_effort or prefs.get("reasoning_effort")
+        effective_timeout = max(10.0, float(timeout_sec or self.config.agents.default_timeout_sec))
+
+        task_id = "tsk_" + uuid.uuid4().hex[:10]
+        self.store.create_task(
+            task_id=task_id,
+            parent_task_id=None,
+            leader_agent=initiated_by,
+            executor_agent=agent_id,
+            delegation_depth=1,
+            workspace_id=workspace_id,
+            workspace_path=canonical_workspace if has_workspace else "",
+            prompt=redact_secrets(prompt),
+            mode=effective_mode,
+            model=effective_model,
+            reasoning_effort=effective_effort,
+            session_id=None,
+            rework_round=0,
+            max_rework_rounds=self.config.security.max_rework_rounds,
+        )
+        if on_task_created is not None:
+            on_task_created(task_id)
+
+        done_event = threading.Event()
+        with self._runtime_lock:
+            self._task_events[task_id] = done_event
+
+        lock_lease = None
+        try:
+            if effective_mode == TaskMode.WORKSPACE_WRITE.value:
+                wait_sec = self.config.security.lock_wait_timeout_sec if lock_wait_timeout_sec is None else max(0.0, float(lock_wait_timeout_sec))
+                lock_lease = self.lock_manager.acquire(
+                    workspace_id=workspace_id,
+                    workspace_path=canonical_workspace,
+                    task_id=task_id,
+                    agent_id=agent_id,
+                    wait_timeout_sec=wait_sec,
+                )
+
+            pre_git = (
+                self.git_auditor.capture_before(canonical_workspace)
+                if (has_workspace and self.config.security.require_git_audit and getattr(adapter, "can_write_workspace", True))
+                else None
+            )
+
+            with self._runtime_lock:
+                if task_id in self._cancelled_tasks:
+                    self.store.update_task(
+                        task_id,
+                        status=TaskStatus.CANCELLED.value,
+                        finished_at=utc_now_iso(),
+                        progress_note="cancelled before start",
+                        error_message="Task cancelled before execution started.",
+                    )
+                    return self.get_result(task_id)
+
+            self.store.update_task(
+                task_id,
+                status=TaskStatus.RUNNING.value,
+                started_at=utc_now_iso(),
+                progress_note=f"running on {agent_id}",
+            )
+
+            def on_progress(note: str) -> None:
+                safe_note = redact_secrets(note)[:300]
+                self.store.update_task(task_id, progress_note=safe_note)
+                if progress_hook is not None:
+                    try:
+                        progress_hook(safe_note)
+                    except Exception:
+                        pass
+
+            def on_pid(pid: int) -> None:
+                self.store.update_task(task_id, pid=pid)
+
+            req = TaskRequest(
+                task_id=task_id,
+                target_agent=agent_id,
+                leader_agent=initiated_by,
+                workspace=canonical_workspace,
+                workspace_id=workspace_id,
+                prompt=prompt,
+                mode=effective_mode,
+                timeout_sec=effective_timeout,
+                model=effective_model,
+                reasoning_effort=effective_effort,
+                delegation_depth=1,
+                progress_cb=on_progress,
+                pid_cb=on_pid,
+            )
+            result = adapter.start_task(req)
+            post_git = self.git_auditor.capture_after(canonical_workspace, pre_git) if pre_git is not None else {}
+
+            final_status = result.get("status") or TaskStatus.COMPLETED.value
+            out_of_ws = post_git.get("out_of_workspace_files") or []
+            error_msg = result.get("error")
+            if out_of_ws:
+                final_status = TaskStatus.FAILED.value
+                error_msg = f"Out-of-workspace file modifications detected: {out_of_ws}"
+                self.store.append_audit_event(
+                    event_type="workspace_violation_detected",
+                    task_id=task_id,
+                    agent_id=agent_id,
+                    details={"files": out_of_ws},
+                )
+
+            summary = redact_secrets(str(result.get("text") or ""))
+            merged_result = {
+                **result,
+                "text": summary,
+                "git_audit": {
+                    "is_git_repo": post_git.get("is_git_repo", False),
+                    "branch": post_git.get("branch"),
+                    "head_before": post_git.get("head_before"),
+                    "head_after": post_git.get("head_after"),
+                    "pre_existing_dirty": post_git.get("pre_existing_dirty", []),
+                    "added_files": post_git.get("added_files", []),
+                    "modified_files": post_git.get("modified_files", []),
+                    "deleted_files": post_git.get("deleted_files", []),
+                    "out_of_workspace_files": out_of_ws,
+                },
+            }
+            self.store.update_task(
+                task_id,
+                status=final_status,
+                model=result.get("model") or effective_model,
+                reasoning_effort=result.get("reasoning_effort"),
+                session_id=result.get("session_id"),
+                thread_id=result.get("thread_id"),
+                conversation_id=result.get("conversation_id"),
+                finished_at=utc_now_iso(),
+                progress_note=final_status,
+                result_summary=summary[:12000],
+                error_message=redact_secrets(str(error_msg)) if error_msg else None,
+                result=merged_result,
+                changed_files=post_git.get("changed_files") or [],
+                diff_stat=post_git.get("diff_stat") or "",
+                diff_text=post_git.get("diff_text") or "",
+            )
+            self.store.append_audit_event(
+                event_type="task_finished",
+                task_id=task_id,
+                agent_id=agent_id,
+                details={
+                    "source": initiated_by,
+                    "status": final_status,
+                    "model": result.get("model") or effective_model,
+                    "changed_files_count": len(post_git.get("changed_files") or []),
+                },
+            )
+            return self.get_result(task_id)
+        except Exception as exc:
+            safe_err = redact_secrets(str(exc))
+            with self._runtime_lock:
+                was_cancelled = task_id in self._cancelled_tasks
+            final_st = TaskStatus.CANCELLED.value if was_cancelled else TaskStatus.FAILED.value
+            self.store.update_task(
+                task_id,
+                status=final_st,
+                finished_at=utc_now_iso(),
+                progress_note=final_st,
+                error_message=safe_err,
+            )
+            self.store.append_audit_event(
+                event_type="task_failed",
+                task_id=task_id,
+                agent_id=agent_id,
+                details={"source": initiated_by, "status": final_st, "error": safe_err[:1000]},
+            )
+            return self.get_result(task_id)
+        finally:
+            if lock_lease is not None:
+                lock_lease.release()
+            done_event.set()
+            with self._runtime_lock:
+                self._task_events.pop(task_id, None)
+                self._cancelled_tasks.discard(task_id)
 
     def delegate_task(
         self,
@@ -1041,7 +1430,7 @@ class BridgeCoordinator:
 
     def shutdown(self) -> None:
         self.codex_client.shutdown()
-        for logger in (self.logger, self.codex_logger, self.agy_logger):
+        for logger in (self.logger, self.codex_logger, self.agy_logger, self.claude_logger, self.workbuddy_logger):
             for handler in list(logger.handlers):
                 try:
                     handler.flush()

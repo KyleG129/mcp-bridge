@@ -122,6 +122,62 @@ CREATE TABLE IF NOT EXISTS audit_events (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS custom_agents (
+    agent_id TEXT PRIMARY KEY,
+    handle TEXT UNIQUE NOT NULL,
+    display_name TEXT NOT NULL,
+    provider_type TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    model TEXT NOT NULL,
+    api_key_env TEXT NOT NULL,
+    system_prompt TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_rooms (
+    room_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    workspace_path TEXT,
+    default_mode TEXT NOT NULL DEFAULT 'read-only',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    message_id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    sender_type TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    sender_name TEXT NOT NULL,
+    content TEXT NOT NULL,
+    mentions_json TEXT NOT NULL DEFAULT '[]',
+    task_id TEXT,
+    mode TEXT,
+    status TEXT NOT NULL DEFAULT 'completed',
+    model_used TEXT,
+    error_message TEXT,
+    diff_files_count INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_handoffs (
+    handoff_id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
+    from_agent TEXT NOT NULL,
+    target_agent TEXT NOT NULL,
+    suggested_prompt TEXT NOT NULL,
+    suggested_mode TEXT NOT NULL DEFAULT 'read-only',
+    status TEXT NOT NULL DEFAULT 'pending',
+    dispatched_message_id TEXT,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_workspace ON tasks(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at DESC);
@@ -129,6 +185,8 @@ CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
 CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals(task_id);
 CREATE INDEX IF NOT EXISTS idx_audit_task ON audit_events(task_id);
 CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_room ON chat_messages(room_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_chat_handoffs_room ON chat_handoffs(room_id, status);
 """
 
 
@@ -671,3 +729,323 @@ class BridgeStateStore:
                     item["details"] = {"raw": raw}
                 events.append(item)
             return events
+
+    # --- custom_agents ---
+
+    def upsert_custom_agent(
+        self,
+        *,
+        agent_id: str,
+        handle: str,
+        display_name: str,
+        provider_type: str,
+        base_url: str,
+        model: str,
+        api_key_env: str,
+        system_prompt: str | None = None,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO custom_agents(
+                    agent_id, handle, display_name, provider_type, base_url,
+                    model, api_key_env, system_prompt, enabled, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(agent_id) DO UPDATE SET
+                    handle = excluded.handle,
+                    display_name = excluded.display_name,
+                    provider_type = excluded.provider_type,
+                    base_url = excluded.base_url,
+                    model = excluded.model,
+                    api_key_env = excluded.api_key_env,
+                    system_prompt = excluded.system_prompt,
+                    enabled = excluded.enabled,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    agent_id,
+                    handle,
+                    display_name,
+                    provider_type,
+                    base_url,
+                    model,
+                    api_key_env,
+                    system_prompt or "",
+                    1 if enabled else 0,
+                    now,
+                    now,
+                ),
+            )
+        rec = self.get_custom_agent(agent_id)
+        assert rec is not None
+        return rec
+
+    def get_custom_agent(self, agent_id: str) -> dict[str, Any] | None:
+        with self.read_conn() as conn:
+            row = conn.execute("SELECT * FROM custom_agents WHERE agent_id = ?", (agent_id,)).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["enabled"] = bool(item["enabled"])
+            return item
+
+    def list_custom_agents(self, *, enabled_only: bool = False) -> list[dict[str, Any]]:
+        where = "WHERE enabled = 1" if enabled_only else ""
+        with self.read_conn() as conn:
+            rows = conn.execute(f"SELECT * FROM custom_agents {where} ORDER BY created_at ASC").fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                item["enabled"] = bool(item["enabled"])
+                out.append(item)
+            return out
+
+    def delete_custom_agent(self, agent_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM custom_agents WHERE agent_id = ?", (agent_id,))
+            conn.execute("DELETE FROM agents WHERE agent_id = ?", (agent_id,))
+            return cur.rowcount > 0
+
+    # --- chat_rooms / chat_messages / chat_handoffs ---
+
+    def create_chat_room(
+        self,
+        *,
+        title: str,
+        workspace_path: str | None = None,
+        default_mode: str = "read-only",
+        room_id: str | None = None,
+    ) -> dict[str, Any]:
+        rid = room_id or ("room_" + uuid.uuid4().hex[:10])
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO chat_rooms(room_id, title, workspace_path, default_mode, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (rid, title, workspace_path, default_mode, now, now),
+            )
+        rec = self.get_chat_room(rid)
+        assert rec is not None
+        return rec
+
+    def get_chat_room(self, room_id: str) -> dict[str, Any] | None:
+        with self.read_conn() as conn:
+            row = conn.execute("SELECT * FROM chat_rooms WHERE room_id = ?", (room_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_chat_rooms(self) -> list[dict[str, Any]]:
+        with self.read_conn() as conn:
+            rows = conn.execute("SELECT * FROM chat_rooms ORDER BY updated_at DESC, created_at ASC").fetchall()
+            return [dict(r) for r in rows]
+
+    def update_chat_room(
+        self,
+        room_id: str,
+        *,
+        title: str | None = None,
+        workspace_path: str | None = None,
+        default_mode: str | None = None,
+        clear_workspace: bool = False,
+    ) -> dict[str, Any] | None:
+        fields: list[str] = ["updated_at = ?"]
+        params: list[Any] = [utc_now_iso()]
+        if title is not None:
+            fields.append("title = ?")
+            params.append(title)
+        if clear_workspace:
+            fields.append("workspace_path = NULL")
+        elif workspace_path is not None:
+            fields.append("workspace_path = ?")
+            params.append(workspace_path)
+        if default_mode is not None:
+            fields.append("default_mode = ?")
+            params.append(default_mode)
+        params.append(room_id)
+        with self.transaction() as conn:
+            cur = conn.execute(f"UPDATE chat_rooms SET {', '.join(fields)} WHERE room_id = ?", params)
+            if cur.rowcount == 0:
+                return None
+        return self.get_chat_room(room_id)
+
+    def create_chat_message(
+        self,
+        *,
+        room_id: str,
+        sender_type: str,
+        sender_id: str,
+        sender_name: str,
+        content: str,
+        mentions: list[str] | None = None,
+        task_id: str | None = None,
+        mode: str | None = None,
+        status: str = "completed",
+        model_used: str | None = None,
+        error_message: str | None = None,
+        diff_files_count: int = 0,
+        duration_ms: int | None = None,
+        message_id: str | None = None,
+    ) -> dict[str, Any]:
+        mid = message_id or ("msg_" + uuid.uuid4().hex[:12])
+        now = utc_now_iso()
+        mentions_json = json.dumps(list(mentions or []), ensure_ascii=False)
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO chat_messages(
+                    message_id, room_id, sender_type, sender_id, sender_name, content,
+                    mentions_json, task_id, mode, status, model_used, error_message,
+                    diff_files_count, duration_ms, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mid,
+                    room_id,
+                    sender_type,
+                    sender_id,
+                    sender_name,
+                    content,
+                    mentions_json,
+                    task_id,
+                    mode,
+                    status,
+                    model_used,
+                    error_message,
+                    int(diff_files_count),
+                    duration_ms,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute("UPDATE chat_rooms SET updated_at = ? WHERE room_id = ?", (now, room_id))
+        rec = self.get_chat_message(mid)
+        assert rec is not None
+        return rec
+
+    def _hydrate_chat_message(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        raw_m = item.pop("mentions_json", "[]")
+        try:
+            parsed = json.loads(raw_m)
+            item["mentions"] = parsed if isinstance(parsed, list) else []
+        except ValueError:
+            item["mentions"] = []
+        return item
+
+    def get_chat_message(self, message_id: str) -> dict[str, Any] | None:
+        with self.read_conn() as conn:
+            row = conn.execute("SELECT * FROM chat_messages WHERE message_id = ?", (message_id,)).fetchone()
+            return self._hydrate_chat_message(row) if row else None
+
+    def update_chat_message(self, message_id: str, **updates: Any) -> dict[str, Any] | None:
+        allowed = {
+            "content",
+            "task_id",
+            "mode",
+            "status",
+            "model_used",
+            "error_message",
+            "diff_files_count",
+            "duration_ms",
+        }
+        fields: list[str] = ["updated_at = ?"]
+        params: list[Any] = [utc_now_iso()]
+        for key, val in updates.items():
+            if key not in allowed:
+                continue
+            fields.append(f"{key} = ?")
+            params.append(val)
+        params.append(message_id)
+        with self.transaction() as conn:
+            cur = conn.execute(f"UPDATE chat_messages SET {', '.join(fields)} WHERE message_id = ?", params)
+            if cur.rowcount == 0:
+                return None
+        return self.get_chat_message(message_id)
+
+    def list_chat_messages(self, room_id: str, *, limit: int = 80) -> list[dict[str, Any]]:
+        lim = max(1, min(int(limit), 300))
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM (
+                    SELECT rowid AS _rid, * FROM chat_messages
+                    WHERE room_id = ?
+                    ORDER BY rowid DESC
+                    LIMIT ?
+                ) sub
+                ORDER BY _rid ASC
+                """,
+                (room_id, lim),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = self._hydrate_chat_message(r)
+                item.pop("_rid", None)
+                out.append(item)
+            return out
+
+    def create_chat_handoff(
+        self,
+        *,
+        room_id: str,
+        source_message_id: str,
+        from_agent: str,
+        target_agent: str,
+        suggested_prompt: str,
+        suggested_mode: str = "read-only",
+    ) -> dict[str, Any]:
+        hid = "hof_" + uuid.uuid4().hex[:12]
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO chat_handoffs(
+                    handoff_id, room_id, source_message_id, from_agent, target_agent,
+                    suggested_prompt, suggested_mode, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (hid, room_id, source_message_id, from_agent, target_agent, suggested_prompt, suggested_mode, now),
+            )
+        rec = self.get_chat_handoff(hid)
+        assert rec is not None
+        return rec
+
+    def get_chat_handoff(self, handoff_id: str) -> dict[str, Any] | None:
+        with self.read_conn() as conn:
+            row = conn.execute("SELECT * FROM chat_handoffs WHERE handoff_id = ?", (handoff_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_chat_handoffs(self, room_id: str) -> list[dict[str, Any]]:
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM chat_handoffs WHERE room_id = ? ORDER BY created_at ASC",
+                (room_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def decide_chat_handoff(
+        self,
+        handoff_id: str,
+        *,
+        status: str,
+        dispatched_message_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            row = conn.execute("SELECT status FROM chat_handoffs WHERE handoff_id = ?", (handoff_id,)).fetchone()
+            if row is None:
+                return None
+            if row["status"] != "pending":
+                raise ValueError(f"Handoff '{handoff_id}' is already finalized with status '{row['status']}'.")
+            conn.execute(
+                """
+                UPDATE chat_handoffs
+                SET status = ?, dispatched_message_id = ?, decided_at = ?
+                WHERE handoff_id = ?
+                """,
+                (status, dispatched_message_id, now, handoff_id),
+            )
+        return self.get_chat_handoff(handoff_id)

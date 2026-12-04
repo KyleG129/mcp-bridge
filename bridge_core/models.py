@@ -12,6 +12,8 @@ from typing import Any, Callable
 class AgentId(str, Enum):
     ANTIGRAVITY = "antigravity"
     CODEX = "codex"
+    CLAUDE = "claude"
+    WORKBUDDY = "workbuddy"
 
 
 class TaskMode(str, Enum):
@@ -94,6 +96,8 @@ class SecurityConfig:
 class AgentBinaryConfig:
     codex_bin: str | None = None
     antigravity_bin: str | None = None
+    claude_bin: str | None = None
+    workbuddy_bin: str | None = None
     default_timeout_sec: float = 600.0
 
 
@@ -133,11 +137,14 @@ class TaskRequest:
 
 
 class AgentAdapter(ABC):
-    """Unified adapter contract for both Codex and Antigravity executors."""
+    """Unified adapter contract for CLI coding agents and optional API models."""
 
     agent_id: str
     display_name: str
     adapter_type: str
+    agent_kind: str = "cli"
+    handle: str = ""
+    can_write_workspace: bool = True
 
     @abstractmethod
     def health_check(self) -> dict[str, Any]:

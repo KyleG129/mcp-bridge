@@ -54,6 +54,8 @@ antigravity_command_allowlist = [
 # Leave blank for automatic local binary discovery.
 codex_bin = ""
 antigravity_bin = ""
+claude_bin = ""
+workbuddy_bin = ""
 default_timeout_sec = 600.0
 
 [workspaces]
@@ -161,6 +163,8 @@ def load_bridge_config(
     agents = AgentBinaryConfig(
         codex_bin=_clean_opt_str(ag_raw.get("codex_bin")),
         antigravity_bin=_clean_opt_str(ag_raw.get("antigravity_bin")),
+        claude_bin=_clean_opt_str(ag_raw.get("claude_bin")),
+        workbuddy_bin=_clean_opt_str(ag_raw.get("workbuddy_bin")),
         default_timeout_sec=max(10.0, float(ag_raw.get("default_timeout_sec", 600.0))),
     )
 

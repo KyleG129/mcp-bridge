@@ -99,6 +99,17 @@ def create_console_server(
                     task_id = qs.get("task_id", [None])[0]
                     self._send_json(HTTPStatus.OK, coordinator.get_audit_log(task_id=task_id, limit=limit))
                     return
+                if path == "/api/agents/custom":
+                    self._send_json(HTTPStatus.OK, coordinator.list_custom_agents())
+                    return
+                if path == "/api/chat/rooms":
+                    self._send_json(HTTPStatus.OK, coordinator.chat_room.list_rooms())
+                    return
+                if path.startswith("/api/chat/rooms/") and path.endswith("/messages"):
+                    room_id = path.split("/")[4]
+                    limit = int(qs.get("limit", ["80"])[0])
+                    self._send_json(HTTPStatus.OK, coordinator.chat_room.get_room_messages(room_id, limit=limit))
+                    return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
             except (ValueError, PermissionError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -157,6 +168,78 @@ def create_console_server(
                         sync_wait_sec=0.0,
                     )
                     self._send_json(HTTPStatus.OK, res)
+                    return
+                if path == "/api/agents/custom":
+                    res = coordinator.upsert_custom_agent(
+                        agent_id=body.get("agent_id") or None,
+                        handle=str(body.get("handle") or ""),
+                        display_name=str(body.get("display_name") or ""),
+                        provider_type=str(body.get("provider_type") or "openai_compatible"),
+                        base_url=str(body.get("base_url") or ""),
+                        model=str(body.get("model") or ""),
+                        api_key_env=str(body.get("api_key_env") or ""),
+                        system_prompt=body.get("system_prompt") or None,
+                        enabled=bool(body.get("enabled", True)),
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+                if path.startswith("/api/agents/custom/") and path.endswith("/test"):
+                    aid = path.split("/")[4]
+                    self._send_json(HTTPStatus.OK, coordinator.test_custom_agent(aid))
+                    return
+                if path == "/api/chat/rooms":
+                    res = coordinator.chat_room.create_room(
+                        title=str(body.get("title") or ""),
+                        workspace_path=body.get("workspace_path") or None,
+                        default_mode=str(body.get("default_mode") or "read-only"),
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+                if path.startswith("/api/chat/rooms/") and path.endswith("/settings"):
+                    room_id = path.split("/")[4]
+                    res = coordinator.chat_room.update_room(
+                        room_id,
+                        title=body.get("title"),
+                        workspace_path=body.get("workspace_path") if "workspace_path" in body else None,
+                        default_mode=body.get("default_mode"),
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+                if path.startswith("/api/chat/rooms/") and path.endswith("/send"):
+                    room_id = path.split("/")[4]
+                    res = coordinator.chat_room.send_message(
+                        room_id=room_id,
+                        content=str(body.get("content") or ""),
+                        mode=body.get("mode") or None,
+                        workspace_path=body.get("workspace_path") if "workspace_path" in body else None,
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+                if path.startswith("/api/chat/messages/") and path.endswith("/cancel"):
+                    mid = path.split("/")[4]
+                    self._send_json(HTTPStatus.OK, coordinator.chat_room.cancel_message(mid))
+                    return
+                if path.startswith("/api/chat/handoffs/") and path.endswith("/approve"):
+                    hid = path.split("/")[4]
+                    self._send_json(HTTPStatus.OK, coordinator.chat_room.approve_handoff(hid))
+                    return
+                if path.startswith("/api/chat/handoffs/") and path.endswith("/dismiss"):
+                    hid = path.split("/")[4]
+                    self._send_json(HTTPStatus.OK, coordinator.chat_room.dismiss_handoff(hid))
+                    return
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
+            except (ValueError, PermissionError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            path = parsed.path
+            try:
+                if path.startswith("/api/agents/custom/"):
+                    aid = path.split("/")[4]
+                    self._send_json(HTTPStatus.OK, coordinator.delete_custom_agent(aid))
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
             except (ValueError, PermissionError) as exc:
