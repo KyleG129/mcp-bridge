@@ -40,7 +40,7 @@ export function renderTopbar(params: {
           ${ICONS.menu}
         </button>
         <nav class="breadcrumb" aria-label="${esc(tr("当前位置", "Breadcrumb"))}">
-          <span>${esc(tr("工作台", "Console"))}</span>
+          <span>Crew</span>
           <span aria-hidden="true">/</span>
           <span class="breadcrumb-current">${esc(routeTitle(route))}</span>
         </nav>

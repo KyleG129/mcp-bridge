@@ -1,5 +1,6 @@
 /** 第三轮精修总览页：清晰协作关系条 + 独立 Agent 状态区 + 独立模型额度区 + 工作区与任务摘要 */
 
+import { renderAgentAvatar } from "../components/agents/agent-avatar.js";
 import {
   agentDisplay,
   cleanSummaryPreview,
@@ -231,12 +232,21 @@ function renderAgentStatusCard(params: {
   return `
     <article class="agent-card">
       <div class="agent-card-head">
-        <div>
-          <div class="agent-name-row">
-            <span class="dot ${online ? "dot-success" : "dot-danger"}" aria-hidden="true"></span>
-            <h3 class="agent-name">${esc(title)}</h3>
+        <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+          ${renderAgentAvatar({
+            agentId,
+            displayName: title,
+            agentKind: isApi ? "api" : "cli",
+            providerType: health?.provider_type,
+            size: "lg",
+            status: online ? "online" : "offline",
+          })}
+          <div style="min-width:0;">
+            <div class="agent-name-row">
+              <h3 class="agent-name">${esc(title)}</h3>
+            </div>
+            <div class="agent-version">${esc(versionText)}</div>
           </div>
-          <div class="agent-version">${esc(versionText)}</div>
         </div>
         <div class="agent-badges">
           ${
@@ -334,8 +344,8 @@ export function renderOverviewPage(params: {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">${esc(tr("双向 AI 协作工作台", "Bidirectional AI Bridge Console"))}</h1>
-        <p class="page-subtitle">${esc(tr("在白名单工作区内串行受控协作，所有代码变更经过 Git 审计与人工确认。", "Serial, allowlisted collaboration between Antigravity and Codex with Git audit and human approval."))}</p>
+        <h1 class="page-title">${esc(tr("总览", "Overview"))}</h1>
+        <p class="page-subtitle">${esc(tr("Crew 多智能体协作空间状态总览：成员在线状态、真实模型额度、白名单工作区与任务审计。", "Crew workspace overview: live agent status, model quotas, allowlisted workspaces, and task audit."))}</p>
       </div>
     </div>
 

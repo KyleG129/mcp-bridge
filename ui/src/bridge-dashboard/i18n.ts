@@ -23,7 +23,7 @@ export function getLang(): Lang {
 export function applyDocumentLang(): void {
   if (typeof document !== "undefined") {
     document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
-    document.title = currentLang === "zh" ? "双向 AI 协作工作台 · MCP Bridge" : "MCP Bridge · Bidirectional AI Console";
+    document.title = currentLang === "zh" ? "Crew — 多智能体协作空间" : "Crew — AI Agent Workspace";
   }
 }
 

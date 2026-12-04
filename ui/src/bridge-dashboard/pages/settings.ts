@@ -1,5 +1,6 @@
 /** 4.6 设置页面：仅展示后端真实支持的模型默认配置、主控模式、运行环境与安全策略 */
 
+import { renderAgentAvatar } from "../components/agents/agent-avatar.js";
 import { agentDisplay, effortDisplay, esc, renderCopyBtn, renderEmptyState } from "../components/common.js";
 import { tr } from "../i18n.js";
 import { ICONS } from "../icons.js";
@@ -89,15 +90,24 @@ export function renderSettingsPage(params: {
               .map(
                 (ca) => `
           <div class="list-row">
-            <div class="list-row-main">
-              <div class="list-row-top">
-                <span class="dot ${ca.env_configured && ca.enabled ? "dot-success" : "dot-danger"}"></span>
-                <strong>${esc(ca.display_name)}</strong>
-                <span class="mono muted">@${esc(ca.handle)}</span>
-                <span class="badge badge-neutral">${esc(ca.provider_type === "anthropic" ? "Anthropic" : "OpenAI Compatible")}</span>
-                <span class="badge ${ca.env_configured ? "badge-success" : "badge-warning"}">${esc(ca.env_configured ? tr("环境变量已就绪", "Env Ready") : tr(`未设置 ${ca.api_key_env}`, `Missing ${ca.api_key_env}`))}</span>
+            <div class="list-row-main" style="display:flex;align-items:center;gap:12px;">
+              ${renderAgentAvatar({
+                agentId: ca.agent_id,
+                displayName: ca.display_name,
+                agentKind: "api",
+                providerType: ca.provider_type,
+                size: "md",
+                status: ca.env_configured && ca.enabled ? "online" : "offline",
+              })}
+              <div style="min-width:0;">
+                <div class="list-row-top">
+                  <strong>${esc(ca.display_name)}</strong>
+                  <span class="mono muted">@${esc(ca.handle)}</span>
+                  <span class="badge badge-neutral">API · ${esc(tr("只读", "Read-only"))}</span>
+                  <span class="badge ${ca.env_configured ? "badge-success" : "badge-warning"}">${esc(ca.env_configured ? tr("环境变量已就绪", "Env Ready") : tr(`未设置 ${ca.api_key_env}`, `Missing ${ca.api_key_env}`))}</span>
+                </div>
+                <div class="list-row-sub mono">${esc(ca.model)} · ${esc(ca.base_url)}</div>
               </div>
-              <div class="list-row-sub mono">${esc(ca.model)} · ${esc(ca.base_url)}</div>
             </div>
             ${
               isHttp
@@ -145,15 +155,24 @@ export function renderSettingsPage(params: {
           .map(
             (a) => `
           <div class="list-row">
-            <div class="list-row-main">
-              <div class="list-row-top">
-                <span class="dot ${a.ok ? "dot-success" : "dot-danger"}"></span>
-                <strong>${esc(a.display_name)}</strong>
-                <span class="badge badge-neutral">${a.agent_kind === "api" ? "API" : "CLI"}</span>
-                <span class="badge ${a.ok ? "badge-success" : "badge-danger"}">${esc(a.ok ? tr("在线", "Online") : tr("离线", "Offline"))}</span>
-                <span class="muted" style="font-size:12.5px;">${esc(a.version || tr("版本未知", "Version unknown"))}</span>
+            <div class="list-row-main" style="display:flex;align-items:center;gap:12px;">
+              ${renderAgentAvatar({
+                agentId: a.agent_id,
+                displayName: a.display_name,
+                agentKind: a.agent_kind || "cli",
+                providerType: a.provider_type,
+                size: "md",
+                status: a.ok ? "online" : "offline",
+              })}
+              <div style="min-width:0;">
+                <div class="list-row-top">
+                  <strong>${esc(a.display_name)}</strong>
+                  <span class="badge badge-neutral">${a.agent_kind === "api" ? `API · ${esc(tr("只读", "Read-only"))}` : "CLI"}</span>
+                  <span class="badge ${a.ok ? "badge-success" : "badge-danger"}">${esc(a.ok ? tr("在线", "Online") : tr("离线", "Offline"))}</span>
+                  <span class="muted" style="font-size:12.5px;">${esc(a.version || tr("版本未知", "Version unknown"))}</span>
+                </div>
+                <div class="list-row-sub mono" title="${esc(a.binary_path || "")}">${esc(a.binary_path || (a.health?.errors?.[0] ?? tr("未定位到可执行文件", "Executable not found")))}</div>
               </div>
-              <div class="list-row-sub mono" title="${esc(a.binary_path || "")}">${esc(a.binary_path || (a.health?.errors?.[0] ?? tr("未定位到可执行文件", "Executable not found")))}</div>
             </div>
             ${a.binary_path ? renderCopyBtn(a.binary_path, tr("复制程序路径", "Copy binary path")) : ""}
           </div>

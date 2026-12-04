@@ -1,5 +1,7 @@
 /** Left fixed Sidebar (desktop) / slide-over Drawer (narrow screen). */
 
+import { renderAgentAvatar } from "../components/agents/agent-avatar.js";
+import { renderCrewBrandLockup } from "../components/brand/crew-logo.js";
 import { esc } from "../components/common.js";
 import { tr } from "../i18n.js";
 import { ICONS } from "../icons.js";
@@ -48,13 +50,21 @@ export function renderSidebar(params: {
 
   const renderAgentMini = (name: string, item: AgentHealthItem | undefined) => {
     const ok = item ? item.ok : false;
+    const aid = item?.agent_id || name.toLowerCase();
     const label = item ? (ok ? tr("在线", "Online") : tr("离线", "Offline")) : tr("检测中", "Checking");
-    const dotCls = item ? (ok ? "dot-success" : "dot-danger") : "dot-muted";
+    const status = item ? (ok ? "online" : "offline") : "offline";
     return `
       <div class="agent-mini-row">
         <span class="agent-mini-left">
-          <span class="dot ${dotCls}"></span>
-          <span>${esc(name)}</span>
+          ${renderAgentAvatar({
+            agentId: aid,
+            displayName: name,
+            agentKind: item?.agent_kind || "cli",
+            providerType: item?.provider_type,
+            size: "sm",
+            status,
+          })}
+          <span class="cell-ellipsis">${esc(name)}</span>
         </span>
         <span class="muted" style="font-size:12px;">${esc(label)}</span>
       </div>
@@ -65,9 +75,8 @@ export function renderSidebar(params: {
     ${mobileOpen ? '<div class="sidebar-scrim" data-action="close-mobile-nav"></div>' : ""}
     <aside class="sidebar ${mobileOpen ? "open" : ""}" aria-label="${esc(tr("主导航", "Primary navigation"))}">
       <div class="sidebar-header">
-        <button class="brand-btn" type="button" data-action="navigate" data-route="overview">
-          <span class="brand-badge">${ICONS.logo}</span>
-          <span>${esc(tr("双向 AI 协作", "MCP Bridge"))}</span>
+        <button class="brand-btn" type="button" data-action="navigate" data-route="chat" title="Crew — ${esc(tr("多智能体协作空间", "AI Agent Workspace"))}">
+          ${renderCrewBrandLockup(28)}
         </button>
       </div>
       <div class="sidebar-cta">

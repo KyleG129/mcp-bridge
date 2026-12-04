@@ -1390,6 +1390,113 @@ tbody tr:hover td { background: var(--surface-secondary); }
   .path-inline { max-width: 200px; }
 }
 
+/* ===== Crew 品牌标志 & Framed Official Agent Avatar (§2 & §3) ===== */
+.crew-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.crew-mark,
+.crew-app-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.crew-mark svg,
+.crew-app-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.crew-wordmark {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.agent-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.agent-avatar-wrap.stacked {
+  margin-left: -6px;
+}
+.agent-avatar-wrap.stacked:first-child {
+  margin-left: 0;
+}
+
+.agent-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: #ffffff;
+  color: #171717;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.03);
+}
+
+.agent-avatar img {
+  object-fit: contain;
+  display: block;
+}
+
+.agent-avatar-xs { width: 28px; height: 28px; border-radius: 8px; }
+.agent-avatar-xs img, .agent-avatar-xs .avatar-node-icon svg { width: 18px; height: 18px; }
+.agent-avatar-xs .avatar-monogram { font-size: 10.5px; }
+
+.agent-avatar-sm { width: 30px; height: 30px; border-radius: 8px; }
+.agent-avatar-sm img, .agent-avatar-sm .avatar-node-icon svg { width: 19px; height: 19px; }
+.agent-avatar-sm .avatar-monogram { font-size: 11px; }
+
+.agent-avatar-md { width: 32px; height: 32px; border-radius: 9px; }
+.agent-avatar-md img, .agent-avatar-md .avatar-node-icon svg { width: 20px; height: 20px; }
+.agent-avatar-md .avatar-monogram { font-size: 11.5px; }
+
+.agent-avatar-lg { width: 36px; height: 36px; border-radius: 10px; }
+.agent-avatar-lg img, .agent-avatar-lg .avatar-node-icon svg { width: 23px; height: 23px; }
+.agent-avatar-lg .avatar-monogram { font-size: 12.5px; }
+
+.agent-avatar-xl { width: 48px; height: 48px; border-radius: 12px; }
+.agent-avatar-xl img, .agent-avatar-xl .avatar-node-icon svg { width: 30px; height: 30px; }
+.agent-avatar-xl .avatar-monogram { font-size: 15px; }
+
+.avatar-node-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.avatar-monogram {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: #3a3d42;
+  user-select: none;
+}
+
+/* 状态点位于头像右下角外侧，绝不遮挡 Logo 本体 */
+.avatar-status-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  box-sizing: content-box;
+}
+.avatar-status-dot.status-online { background: #1c8c62; }
+.avatar-status-dot.status-offline { background: #a8adb4; }
+.avatar-status-dot.status-error { background: #c43d3d; }
+
 /* ===== 协作群聊（严格延续 ChatGPT 克制中性视觉体系） ===== */
 .chat-shell {
   display: flex;
