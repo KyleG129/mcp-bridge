@@ -22,7 +22,7 @@ from typing import Any
 import uuid
 
 from codex_mcp.__version__ import __version__
-from codex_mcp.discovery import find_codex_exe, read_codex_defaults
+from codex_mcp.discovery import find_codex_exe, find_codex_exe_candidates, read_codex_defaults
 from codex_mcp.git_audit import compute_git_delta, get_git_status_map, _git_root
 from codex_mcp.telemetry import TelemetryStore, _normalize_token_usage
 
@@ -97,6 +97,7 @@ class CodexAppServerClient:
         self._next_id = 1
         self._pending: dict[int, _PendingRequest] = {}
         self._thread_queues: dict[str, Queue[dict[str, Any] | None]] = {}
+        self._thread_approval_handlers: dict[str, Callable[[str, dict[str, Any]], dict[str, Any] | None]] = {}
         self._threads: dict[str, dict[str, Any]] = {}
         self._thread_locks: dict[str, threading.Lock] = {}
         self._thread_lock_users: dict[str, int] = {}
@@ -213,18 +214,31 @@ class CodexAppServerClient:
                     continue
 
                 if "method" in event and "id" in event:
-                    try:
-                        self._send_json(
-                            {
-                                "id": event["id"],
-                                "error": {
-                                    "code": -32601,
-                                    "message": "Server requests are disabled.",
-                                },
-                            }
-                        )
-                    except RuntimeError:
-                        break
+                    req_id = event["id"]
+                    req_method = str(event.get("method") or "")
+                    req_params = event.get("params") if isinstance(event.get("params"), dict) else {}
+                    req_tid = req_params.get("threadId") or req_params.get("conversationId")
+                    with self._state_lock:
+                        handler = self._thread_approval_handlers.get(req_tid) if req_tid else None
+                    if handler is not None:
+                        threading.Thread(
+                            target=self._handle_server_request,
+                            args=(req_id, req_method, req_params, handler),
+                            daemon=True,
+                        ).start()
+                    else:
+                        try:
+                            self._send_json(
+                                {
+                                    "id": req_id,
+                                    "error": {
+                                        "code": -32601,
+                                        "message": "Server requests are disabled.",
+                                    },
+                                }
+                            )
+                        except RuntimeError:
+                            break
                     continue
 
                 if "id" in event and "method" not in event:
@@ -248,6 +262,35 @@ class CodexAppServerClient:
             with self._state_lock:
                 if self._proc is proc:
                     self._notify_disconnected_locked()
+
+    def _handle_server_request(
+        self,
+        req_id: Any,
+        method: str,
+        params: dict[str, Any],
+        handler: Callable[[str, dict[str, Any]], dict[str, Any] | None],
+    ) -> None:
+        try:
+            result = handler(method, params)
+            if result is None:
+                self._send_json(
+                    {
+                        "id": req_id,
+                        "error": {"code": -32601, "message": f"Unhandled server request: {method}"},
+                    }
+                )
+            else:
+                self._send_json({"id": req_id, "result": result})
+        except Exception as exc:
+            try:
+                self._send_json(
+                    {
+                        "id": req_id,
+                        "error": {"code": -32000, "message": f"Approval handler error: {exc}"},
+                    }
+                )
+            except RuntimeError:
+                pass
 
     def _notify_disconnected_locked(self) -> None:
         for pending in self._pending.values():
@@ -293,20 +336,41 @@ class CodexAppServerClient:
         self._account = {}
         exe = self.codex_exe
         env = self._build_env()
-        try:
-            proc = subprocess.Popen(
-                [exe, "app-server", "--stdio"],
-                cwd=str(Path.home()),
-                env=env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-        except OSError as exc:
-            raise self._app_server_error(f"Could not start Codex app-server: {exc}") from exc
+        candidates = [exe]
+        if not self._explicit_exe:
+            try:
+                for cand in find_codex_exe_candidates():
+                    if os.path.normcase(cand) != os.path.normcase(exe):
+                        candidates.append(cand)
+            except Exception:
+                pass
+
+        proc: subprocess.Popen[str] | None = None
+        last_exc: OSError | None = None
+        for idx, candidate in enumerate(candidates):
+            try:
+                proc = subprocess.Popen(
+                    [candidate, "app-server", "--stdio"],
+                    cwd=str(Path.home()),
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                self._resolved_exe = candidate
+                break
+            except PermissionError as exc:
+                last_exc = exc
+                if idx + 1 < len(candidates):
+                    continue
+                raise self._app_server_error(f"Could not start Codex app-server: {exc}") from exc
+            except OSError as exc:
+                raise self._app_server_error(f"Could not start Codex app-server: {exc}") from exc
+        if proc is None:
+            raise self._app_server_error(f"Could not start Codex app-server: {last_exc}")
         self._proc = proc
         stderr_thread = threading.Thread(target=self._read_stderr, args=(proc, self._stderr_tail), daemon=True)
         self._stderr_thread = stderr_thread
@@ -458,6 +522,7 @@ class CodexAppServerClient:
         try:
             report["codex_exe"] = self.codex_exe
             self.ensure_started()
+            report["codex_exe"] = self.codex_exe
             models = self.list_models()
             for key in ("user_agent", "account", "configured_default_model", "configured_default_reasoning_effort"):
                 report[key] = models[key]
@@ -529,6 +594,7 @@ class CodexAppServerClient:
         model: str | None,
         reasoning_effort: str | None,
         thread_id: str | None,
+        approval_policy: str = "never",
     ) -> tuple[str, dict[str, Any]]:
         if thread_id:
             with self._state_lock:
@@ -559,7 +625,7 @@ class CodexAppServerClient:
         params: dict[str, Any] = {
             "cwd": cwd,
             "sandbox": sandbox,
-            "approvalPolicy": "never",
+            "approvalPolicy": approval_policy,
             "ephemeral": False,
         }
         if model:
@@ -600,6 +666,8 @@ class CodexAppServerClient:
         progress_cb: Any = None,
         milestone_cb: Any = None,
         cancel_check: Callable[[], bool] | None = None,
+        approval_policy: str = "never",
+        approval_handler: Callable[[str, dict[str, Any]], dict[str, Any] | None] | None = None,
     ) -> dict[str, Any]:
         if not os.path.isdir(cwd):
             raise ValueError(f"Working directory does not exist: {cwd}")
@@ -616,12 +684,14 @@ class CodexAppServerClient:
             model=model,
             reasoning_effort=reasoning_effort,
             thread_id=thread_id,
+            approval_policy=approval_policy,
         )
 
         with self._thread_turn_lock(tid if not thread_id else None):
             return self._run_turn(
                 tid, meta, prompt, cwd, sandbox, model, reasoning_effort, timeout_sec, t0, progress_cb, milestone_cb,
                 thread_id=thread_id, cancel_check=cancel_check,
+                approval_policy=approval_policy, approval_handler=approval_handler,
             )
 
     def _run_turn(
@@ -640,6 +710,8 @@ class CodexAppServerClient:
         *,
         thread_id: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        approval_policy: str = "never",
+        approval_handler: Callable[[str, dict[str, Any]], dict[str, Any] | None] | None = None,
     ) -> dict[str, Any]:
         effective_model = model or meta.get("model")
         effective_effort = reasoning_effort or meta.get("reasoning_effort")
@@ -649,6 +721,8 @@ class CodexAppServerClient:
         event_queue: Queue[dict[str, Any] | None] = Queue()
         with self._state_lock:
             self._thread_queues[tid] = event_queue
+            if approval_handler is not None:
+                self._thread_approval_handlers[tid] = approval_handler
             stderr_tail = self._stderr_tail
 
         turn_id: str | None = None
@@ -660,11 +734,16 @@ class CodexAppServerClient:
                 "threadId": tid,
                 "input": [{"type": "text", "text": prompt}],
             }
-            if thread_id or cwd != meta.get("cwd") or effective_sandbox not in {sandbox, sandbox_type}:
+            if (
+                thread_id
+                or cwd != meta.get("cwd")
+                or effective_sandbox not in {sandbox, sandbox_type}
+                or approval_policy != "never"
+            ):
                 policy = {"type": sandbox_type, "networkAccess": False}
                 if sandbox_type == "workspaceWrite":
                     policy.update(writableRoots=[], excludeTmpdirEnvVar=False, excludeSlashTmp=False)
-                turn_params.update(sandboxPolicy=policy, cwd=cwd, approvalPolicy="never")
+                turn_params.update(sandboxPolicy=policy, cwd=cwd, approvalPolicy=approval_policy)
             if model:
                 turn_params["model"] = model
             if reasoning_effort:
@@ -788,6 +867,8 @@ class CodexAppServerClient:
             with self._state_lock:
                 if self._thread_queues.get(tid) is event_queue:
                     self._thread_queues.pop(tid)
+                if approval_handler is not None and self._thread_approval_handlers.get(tid) is approval_handler:
+                    self._thread_approval_handlers.pop(tid, None)
 
     def _try_interrupt(self, thread_id: str, turn_id: str | None) -> str | None:
         if not turn_id:

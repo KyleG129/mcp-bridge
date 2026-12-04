@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agent-bridge": {
+      "command": "python",
+      "args": [
+        "C:/Users/<user>/Projects/antigravity-codex-mcp/run_server.py"
+      ],
+      "env": {
+        "BRIDGE_CONFIG": "C:/Users/<user>/AppData/Local/AgentBridge/bridge.toml"
+      }
+    }
+  }
+}

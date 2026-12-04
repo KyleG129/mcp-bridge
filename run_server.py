@@ -11,11 +11,21 @@ import threading
 import time
 from typing import Any
 
+from bridge_core.coordinator import BridgeCoordinator
+from bridge_core.mcp_tools import (
+    BRIDGE_DASHBOARD_URI,
+    BRIDGE_RESOURCES,
+    BRIDGE_TOOLS,
+    BRIDGE_TOOL_NAMES,
+    call_bridge_tool,
+    format_bridge_tool_output,
+)
+from bridge_core.web_console import create_console_server
 from codex_mcp import CodexAppServerClient, __version__
 from codex_mcp.client import DEFAULT_SYNC_WAIT_SEC, MAX_SAFE_WAIT_SEC, _resolve_sync_wait, _validate_wait
 
 
-SERVER_INFO = {"name": "codex-mcp", "version": __version__}
+SERVER_INFO = {"name": "agent-bridge-mcp", "version": __version__}
 
 CARD_URI = "ui://codex/card.html"
 SIDEBAR_URI = "ui://codex/sidebar.html"
@@ -408,6 +418,7 @@ def _read_ui_resource(uri: str) -> str:
         CARD_URI: UI_DIST_DIR / "card.html",
         SIDEBAR_URI: UI_DIST_DIR / "sidebar.html",
         DASHBOARD_URI: UI_DIST_DIR / "dashboard.html",
+        BRIDGE_DASHBOARD_URI: UI_DIST_DIR / "bridge-dashboard.html",
     }
     target = uri_map.get(uri)
     if target is None:
@@ -441,7 +452,13 @@ def _call_tool(
     client: CodexAppServerClient, name: str, args: dict[str, Any], *,
     received_at: float | None = None, can_wait: bool = True,
     progress_hook: Callable[[str], None] | None = None,
+    coordinator: BridgeCoordinator | None = None,
 ) -> dict[str, Any]:
+    if name in BRIDGE_TOOL_NAMES:
+        if coordinator is None:
+            raise RuntimeError("BridgeCoordinator is not initialized.")
+        return call_bridge_tool(coordinator, name, args, can_wait=can_wait, progress_hook=progress_hook)
+
     def wait_budget(requested: float) -> tuple[float, float | None]:
         if not can_wait:
             return 0.0, None
@@ -523,6 +540,7 @@ def handle_message(
     client: CodexAppServerClient, message: dict[str, Any], *,
     received_at: float | None = None, can_wait: bool = True,
     progress_hook: Callable[[str], None] | None = None,
+    coordinator: BridgeCoordinator | None = None,
 ) -> dict[str, Any]:
     method = message.get("method")
     params = message.get("params") or {}
@@ -536,9 +554,9 @@ def handle_message(
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": TOOLS}
+        return {"tools": TOOLS + BRIDGE_TOOLS if coordinator is not None else TOOLS}
     if method == "resources/list":
-        return {"resources": RESOURCES}
+        return {"resources": RESOURCES + BRIDGE_RESOURCES if coordinator is not None else RESOURCES}
     if method == "resources/read":
         uri = params.get("uri")
         if not isinstance(uri, str) or not uri:
@@ -560,12 +578,21 @@ def handle_message(
         if not isinstance(name, str) or not isinstance(args, dict):
             raise ValueError("Invalid tools/call parameters.")
         try:
-            data = _call_tool(client, name, args, received_at=received_at, can_wait=can_wait, progress_hook=progress_hook)
+            data = _call_tool(
+                client, name, args,
+                received_at=received_at, can_wait=can_wait, progress_hook=progress_hook,
+                coordinator=coordinator,
+            )
+            formatted = (
+                format_bridge_tool_output(name, data)
+                if name in BRIDGE_TOOL_NAMES
+                else _format_tool_output(name, data)
+            )
             return {
-                "content": [{"type": "text", "text": _format_tool_output(name, data)}],
+                "content": [{"type": "text", "text": formatted}],
                 "structuredContent": _bound_structured_content(data),
             }
-        except (RuntimeError, ValueError, FileNotFoundError) as exc:
+        except (RuntimeError, ValueError, FileNotFoundError, PermissionError) as exc:
             return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
 
     raise LookupError(f"Unknown MCP method: {method}")
@@ -574,6 +601,7 @@ def handle_message(
 def _dispatch_request(
     client: CodexAppServerClient, message: dict[str, Any], *,
     received_at: float | None = None, can_wait: bool = True, wait_slot: threading.BoundedSemaphore | None = None,
+    coordinator: BridgeCoordinator | None = None,
 ) -> None:
     reply: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}
     params = message.get("params")
@@ -600,7 +628,10 @@ def _dispatch_request(
 
     try:
         hook = notify if isinstance(token, (int, str)) and not isinstance(token, bool) else None
-        reply["result"] = handle_message(client, message, received_at=received_at, can_wait=can_wait, progress_hook=hook)
+        reply["result"] = handle_message(
+            client, message, received_at=received_at, can_wait=can_wait,
+            progress_hook=hook, coordinator=coordinator,
+        )
     except LookupError as exc:
         reply["error"] = {"code": -32601, "message": str(exc)}
     except ValueError as exc:
@@ -618,11 +649,43 @@ def _dispatch_request(
 
 
 def main(argv: list[str] | None = None) -> int:
+    cli_args = sys.argv[1:] if argv is None else argv
     client = CodexAppServerClient()
-    if "--doctor" in (sys.argv[1:] if argv is None else argv):
+    if "--doctor" in cli_args:
         report = client.run_doctor()
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
+
+    coordinator: BridgeCoordinator | None = None
+    try:
+        coordinator = BridgeCoordinator(codex_client=client)
+    except Exception:
+        coordinator = None
+
+    if "--bridge-doctor" in cli_args:
+        if coordinator is None:
+            coordinator = BridgeCoordinator(codex_client=client)
+        report = coordinator.run_doctor()
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0 if report["ok"] else 1
+
+    if "--web-ui" in cli_args or "--ui-port" in cli_args:
+        if coordinator is None:
+            coordinator = BridgeCoordinator(codex_client=client)
+        port = 8765
+        if "--ui-port" in cli_args:
+            idx = cli_args.index("--ui-port")
+            if idx + 1 < len(cli_args):
+                port = int(cli_args[idx + 1])
+        server = create_console_server(coordinator, host="127.0.0.1", port=port)
+        print(f"Bidirectional AI Bridge Console running at http://127.0.0.1:{port}", file=sys.stderr)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+        return 0
 
     wait_slots = threading.BoundedSemaphore(MAX_CONCURRENT_WAITS)
     with (
@@ -655,23 +718,27 @@ def main(argv: list[str] | None = None) -> int:
                 args = params.get("arguments") if isinstance(params, dict) else None
                 args = args if isinstance(args, dict) else {}
                 requested = 0.0
-                if name in ("codex_ask", "codex_run_task"):
+                if name in ("codex_ask", "codex_run_task", "bridge_delegate", "bridge_request_rework"):
                     requested = args.get("sync_wait_sec", DEFAULT_SYNC_WAIT_SEC)
-                elif name == "codex_task_status":
+                elif name in ("codex_task_status", "bridge_task_status"):
                     requested = args.get("wait_sec", 0.0)
                 can_block = type(requested) in (int, float) and 0 < requested <= MAX_SAFE_WAIT_SEC
                 if can_block and wait_slots.acquire(blocking=False):
                     try:
                         wait_pool.submit(
-                            _dispatch_request, client, message, received_at=received_at, wait_slot=wait_slots,
+                            _dispatch_request, client, message,
+                            received_at=received_at, wait_slot=wait_slots, coordinator=coordinator,
                         )
                     except Exception:
                         wait_slots.release()
                         raise
                 else:
-                    control_pool.submit(_dispatch_request, client, message, received_at=received_at, can_wait=False)
+                    control_pool.submit(
+                        _dispatch_request, client, message,
+                        received_at=received_at, can_wait=False, coordinator=coordinator,
+                    )
             else:
-                _dispatch_request(client, message)
+                _dispatch_request(client, message, coordinator=coordinator)
     return 0
 
 

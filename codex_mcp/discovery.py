@@ -64,13 +64,13 @@ def _extract_windowsapps_root_from_config(config_path: Path) -> str | None:
     return os.path.normpath(match.group(1))
 
 
-def find_codex_exe(
+def find_codex_exe_candidates(
     explicit_path: str | None = None,
     *,
     config_path: Path | None = None,
     appx_location_fn: Any = _query_appx_install_location,
-) -> str:
-    """Resolve the best available local official OpenAI Codex binary."""
+) -> list[str]:
+    """Return all existing local Codex binary candidates in preference order."""
     candidates: list[str] = []
 
     if explicit_path:
@@ -92,6 +92,11 @@ def find_codex_exe(
 
         glob_hits = glob.glob(r"C:\Program Files\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe")
         candidates.extend(sorted(glob_hits, key=_parse_version_tuple, reverse=True))
+        vscode_hits = glob.glob(
+            str(Path.home() / ".vscode" / "extensions" / "openai.chatgpt-*" / "bin" / "windows-x86_64" / "codex.exe")
+        )
+        candidates.extend(sorted(vscode_hits, key=_parse_version_tuple, reverse=True))
+        candidates.append(str(Path.home() / ".codex" / "plugins" / ".plugin-appserver" / "codex.exe"))
         candidates.append(str(Path.home() / ".codex" / ".sandbox-bin" / "codex.exe"))
 
     which_bin = shutil.which("codex")
@@ -106,9 +111,32 @@ def find_codex_exe(
     elif sys.platform.startswith("linux"):
         candidates.extend((str(Path.home() / ".local" / "bin" / "codex"), "/usr/local/bin/codex"))
 
+    seen: set[str] = set()
+    existing: list[str] = []
     for candidate in candidates:
         if candidate and os.path.isfile(candidate):
-            return os.path.normpath(candidate)
+            norm = os.path.normpath(candidate)
+            key = os.path.normcase(norm)
+            if key not in seen:
+                seen.add(key)
+                existing.append(norm)
+    return existing
+
+
+def find_codex_exe(
+    explicit_path: str | None = None,
+    *,
+    config_path: Path | None = None,
+    appx_location_fn: Any = _query_appx_install_location,
+) -> str:
+    """Resolve the best available local official OpenAI Codex binary."""
+    existing = find_codex_exe_candidates(
+        explicit_path,
+        config_path=config_path,
+        appx_location_fn=appx_location_fn,
+    )
+    if existing:
+        return existing[0]
 
     raise FileNotFoundError(
         "Unable to locate Codex. Set CODEX_BIN or install OpenAI Codex."

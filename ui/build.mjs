@@ -40,3 +40,4 @@ ${jsCode}
 
 await buildSingleHtml("sidebar.ts", "Codex Status", "sidebar.html");
 await buildSingleHtml("dashboard.ts", "Codex Monitor", "dashboard.html");
+await buildSingleHtml("bridge-dashboard/index.ts", "双向 AI 编程协作控制台", "bridge-dashboard.html");

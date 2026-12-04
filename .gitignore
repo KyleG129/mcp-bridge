@@ -9,9 +9,16 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Local telemetry & runtime logs
+# Local telemetry, runtime state, secrets & pointers
 *.jsonl
 *.log
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+bridge.toml
+.repo_root
 
 # OS files
 .DS_Store

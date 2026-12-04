@@ -1,0 +1,47 @@
+# Bidirectional AI Bridge Example Configuration
+# Copy to %LOCALAPPDATA%\AgentBridge\bridge.toml (or set BRIDGE_CONFIG env var)
+# Security: Never store API keys, tokens, cookies, or passwords here.
+
+[security]
+default_mode = "workspace-write"
+allow_workspace_only = true
+allow_recursive_delegation = false
+require_git_audit = true
+max_rework_rounds = 2
+lock_wait_timeout_sec = 0.0
+lock_lease_sec = 90.0
+lock_heartbeat_sec = 15.0
+approval_timeout_sec = 300.0
+codex_approval_policy = "on-request"
+antigravity_sandbox = false
+antigravity_command_allowlist = [
+  "python",
+  "python3",
+  "py",
+  "pytest",
+  "git status",
+  "git diff",
+  "git log",
+  "git show",
+  "git branch",
+  "git rev-parse",
+  "npm test",
+  "npm run build",
+  "npm run lint",
+  "node",
+  "ruff",
+  "flake8",
+  "mypy"
+]
+
+[agents]
+# Leave blank for automatic local discovery, or specify explicit executable paths.
+codex_bin = ""
+antigravity_bin = ""
+default_timeout_sec = 600.0
+
+[workspaces]
+# Register ONLY approved project directories. Test with a sandbox repo first.
+allowed = [
+  "E:/Projects/ai_bridge_test"
+]

@@ -1,222 +1,333 @@
 <div align="center">
 
-# Antigravity Codex MCP (`antigravity-codex-mcp`)
+# MCP Bridge — Antigravity ↔ Codex 双向 AI 编程协作系统
 
-**让 Google Antigravity（尤其是 Orchestrator 编排模式）无缝调度本机官方 OpenAI Codex，内置右侧 Frosted Graphite 监控面板、3D 旋转连线粒子球与中英文实时切换**
+**简体中文** | [English](./README.en.md)
 
-**简体中文** · [English](./README.en.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
+[![MCP Protocol](https://img.shields.io/badge/Protocol-MCP%20STDIO%20%2B%20Apps-111111.svg)](https://modelcontextprotocol.io/)
+[![Bilingual UI](https://img.shields.io/badge/Console%20UI-%E4%B8%AD%E6%96%87%20%2F%20EN-0f766e.svg)](#web-%E6%8E%A7%E5%88%B6%E5%8F%B0%E9%A1%B5%E9%9D%A2%E8%AF%B4%E6%98%8E)
 
-[![CI](https://github.com/poliucode/antigravity-codex-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/poliucode/antigravity-codex-mcp/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/Python-3.11%2B%20(Zero%20Deps)-3776ab?style=flat-square)](https://www.python.org/)
-[![Protocol](https://img.shields.io/badge/Protocol-Official%20codex%20app--server-10b981?style=flat-square)](https://openai.com/codex/)
-[![MCP Apps](https://img.shields.io/badge/MCP-Tools%20%2B%20SEP--1865%20Apps-6366f1?style=flat-square)](https://modelcontextprotocol.io/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-10b981?style=flat-square)](./LICENSE)
+基于官方本地协议的 **Antigravity ↔ Codex 双向 AI 编程协作桥接层**、一键对话配置 Skill（`mcp-bridge`）与中英文双语可视化控制台。  
+零外部 Python 依赖（纯 Python 3.11+ 标准库）、零凭证/Cookie 接触、严格白名单工作区锁与 Git 变更审计。
+
+> **上游致谢**：本项目在 [poliucode/antigravity-codex-mcp](https://github.com/poliucode/antigravity-codex-mcp)（MIT 开源协议）的 Codex App Server MCP 基础之上扩展构建，完整保留原版全部 `codex_*` 工具，并新增双向桥接引擎、`mcp-bridge` Skill、双端额度与模型配置及全新中英双语可视化控制台。
 
 </div>
 
 ---
 
-## 官方协议直连与使用边界
+## 目录
 
-> [!IMPORTANT]
-> **本项目 100% 基于 OpenAI 官方本地客户端与官方 `codex app-server --stdio` 协议运行，绝非逆向网页版、抓包 Cookie、劫持 OAuth 或第三方中转反代。**
-
-本项目的接入方式如下；账号是否受到限制仍取决于官方政策、配额及实际使用行为。
-
-1. **纯官方二进制与官方协议**：服务端直接拉起你本机安装的 OpenAI 官方 Codex 可执行文件执行 `codex app-server --stdio`——这是 OpenAI 官方 Codex 桌面端与官方 IDE 插件自身使用的标准本地 JSON-RPC 接口。
-2. **零凭证接触**：代码**不会**读取、解析或上传 `~/.codex` 中的任何 Cookie、Session 或 Token；所有登录与鉴权完全交由 OpenAI 官方客户端自身维护。
-3. **零外部网络请求、零第三方中转**：本 MCP 服务本身不发起任何对外 HTTP 请求，不伪造请求头，也不经过任何中转服务器；网络通信 100% 由官方 `codex` 进程直连 OpenAI 官方服务，**与你在终端中正常使用官方 `codex` 完全等价**。
-4. **遥测数据仅存本机**：所有调用统计仅保存在本机 `~/.gemini/config/codex-mcp-telemetry.jsonl`，不上传任何第三方。
-
-| 安全维度 | 本项目 (`antigravity-codex-mcp`) | 常见非官方反代 / Cookie 逆向工具 |
-| :--- | :--- | :--- |
-| **底层协议** | OpenAI 官方 `codex app-server --stdio` | 逆向网页接口 / 非公开私有 API |
-| **凭证处理** | 不接触任何凭证，完全由官方 CLI 管理 | 提取并转发 ChatGPT Cookie / OAuth Token |
-| **网络链路** | 本机官方 `codex` 进程直连 OpenAI | 经由第三方代理服务器 / 共享号池 |
-| **遥测隐私** | 仅存本机 JSONL 文件，零外传 | 常在远程中转端留存请求日志 |
-| **账号安全性** | 使用官方客户端；不保证账号不会受到限制 | 高风控，极易触发异常风控或封号 |
-
-> 提示：使用时应遵循 OpenAI 官方条款与配额；本项目无法保证免受风控或账号限制；如果你有超高频自动化批处理需求，希望使用更高的按量配额上限，可设置环境变量 `CODEX_ALLOW_API_KEY=1` 切换为官方 API Key 计费模式。
+- [核心特性](#核心特性)
+- [系统架构](#系统架构)
+- [快速开始](#快速开始)
+- [mcp-bridge Skill 使用指南](#mcp-bridge-skill-使用指南)
+- [Web 控制台页面说明](#web-控制台页面说明)
+  - [顶部栏与左侧导航](#0-顶部栏与左侧导航中英文一键切换)
+  - [总览（Overview）](#1-总览overview)
+  - [工作区（Workspaces）](#2-工作区workspaces)
+  - [任务与执行（Tasks & Runs）](#3-任务与执行tasks--runs)
+  - [Git 变更审查（Git Changes Review）](#4-git-变更审查git-changes-review)
+  - [审批与审计（Approvals & Audit）](#5-审批与审计approvals--audit)
+  - [设置（Settings）](#6-设置settings)
+- [MCP 工具参考](#mcp-工具参考)
+- [安全与隐私保障](#安全与隐私保障)
+- [本地开发与测试](#本地开发与测试)
+- [开源协议](#开源协议)
 
 ---
 
-## 界面预览（v2.2 Frosted Graphite · 7 态物理变形粒子球 + 线性图标微动效 + 官方 5h/周额度）
+## 核心特性
 
-右侧辅助面板与左侧全局视图**职责彻底分离**，聊天对话内零卡片干扰、同时精简模型返回载荷节省 Token；两套视图均自动跟随宿主深/浅主题（零首帧白闪），支持一键 **`EN / 中文`** 切换。
-
-### 1. 右侧辅助面板（极简任务执行视图 · 36px 7 态变形粒子球）
-
-只保留当前 / 最近一次任务执行信息（零冗余）：根据 Codex 实时阶段自动切换 **7 种专属粒子物理动效**（等待响应声呐脉冲 / 深度思考 3D 星网 / 修改代码双轨流 / 执行测试动能核心 / 已完成弹性收敛为虚线点环+对勾 `✓` / 失败阻尼微震红环+`×`），配合按动作类型分色的线性步骤图标与一键复制回弹反馈。
-
-![Codex Monitor Right Sidebar](./docs/images/dashboard-sidebar.png)
-
-### 2. Codex 官方 5 小时额度 & 周额度实时监控（28px 环形微仪表 · 中英切换）
-
-直接通过 OpenAI 官方本地 `codex app-server --stdio` 的原生 **`account/rateLimits/read`** RPC 读取订阅配额（**零逆向、零抓包、不接触凭证**），内置 60 秒本地内存缓存，全程经由 `app`-only 工具 `codex_app_quota` 拉取，**不消耗主模型 Token**：
-
-- **5 小时滑动窗口额度**：实时展示剩余百分比、已用占比、语义水位条（正常蓝 / `>=70%` 暖琥珀 / `>=90%` 珊瑚红）及精确重置倒计时（如 `2h 18m 后重置`）。
-- **周额度（7 天窗口）**：实时展示剩余与已用占比，以及精确重置日期时间（如 `12-03 20:27 重置`）。
-- **订阅与免费重置券**：自动识别当前官方订阅类型（如 `PLUS` / `PRO` / `TEAM`）与官方赠送的免费重置券次数；若开启 `CODEX_ALLOW_API_KEY=1` 走官方 API Key 按量计费，则自动友好提示无窗口限制。
-
-![Official Codex Quota](./docs/images/quota-overview.png)
-
-### 3. 左侧全局大盘 — 浅色主题（Light）
-
-![Codex Monitor Light](./docs/images/dashboard-light.png)
-
-### 4. 左侧全局大盘 — 深色主题（Dark）
-
-![Codex Monitor Dark](./docs/images/dashboard-dark.png)
-
-**核心功能说明**：
-- **7 态形态变换粒子球（36px 侧栏 / 40px 大盘）**：联动 Codex 事件流自动平滑变形——`idle`（慢旋星轨呼吸环）⇄ `connecting`（声呐脉冲）⇄ `thinking`（3D 神经星网+突触闪光）⇄ `coding`（双轨粒子流）⇄ `executing`（高频动能核心）⇄ `completed`（弹性舒张收敛为虚线点环+描边 `✓`）⇄ `failed`（阻尼微震红环+`×`），后台不可见时自动休眠 0% CPU。
-- **线性图标体系与克制微动效**：统一 `1.5px` 线性 SVG 图标、刷新 360° 旋动、复制弹性变绿 `✓`、玻璃流光进度条、卡片微浮与 DOM 签名脏检查（零闪烁）。
-- **Codex 官方 5 小时额度 & 周额度**：通过 OpenAI 官方原生 `account/rateLimits/read` RPC 直接读取（60 秒缓存，零逆向），配 28px SVG 环形微仪表、重置倒计时与免费重置券统计。
-- **KPI 指标与近 7 天趋势**：近 7 天柱状图配 3 条参考虚线、纵向微渐变、自定义毛玻璃悬浮 Tooltip 与 **`调用数 / Token 量`** 切换，并与右侧卡片等高对齐。
-- **官方协议与环境健康卡**：实时展示 `codex app-server --stdio` 协议状态、官方认证模式、无外部代理状态与本机 JSONL 存储说明；在「系统与线程」中可管理本机模型矩阵与活跃线程（全通过 `app`-only 工具轮询，**不消耗主模型 Token**）。
+- **双向协作、手动主控**：支持 `Antigravity → Codex` 与 `Codex → Antigravity` 双向委派；当前主控（Leader）严格由用户手动指定，Agent 无法自动抢占或递归委派（`delegation_depth <= 1`）。
+- **对话式一键配置（`mcp-bridge` Skill）**：在 Antigravity 或 Codex 原有对话框选好项目目录后，直接说出「开启 mcp-bridge / 配置双 AI 协作」，自动完成工作区白名单登记、主控选择、双端 MCP 注册与热加载生效。
+- **中英文双语可视化控制台**：内置极简中性风格（ChatGPT 风格）6 页面 Web 控制台与 MCP App 面板，顶部栏一键 **`中文 / EN`** 实时切换，支持在浏览器（`http://127.0.0.1:8765`）或 Antigravity 侧边栏运行。
+- **双端真实额度与模型管理**：实时聚合本机 `agy usage --json` 与 Codex 官方 `account/rateLimits/read` RPC，展示 5 小时与每周窗口剩余额度及重置倒计时，并可持久化配置双端默认委派模型与推理强度。
+- **企业级安全边界**：工作区白名单 + `realpath` 越界防护、跨进程 OS 文件锁 + SQLite WAL 租约锁（同一工作区同一时间仅允许一个写入任务）、高风险操作人工审批队列、敏感密钥自动脱敏、只读 Git Diff 审查（绝不自动 `git commit` 或 `git push`）。
+- **零第三方 Python 依赖**：后端完全使用 Python 3.11+ 标准库编写，预编译单文件 HTML 控制台开箱即用。
 
 ---
 
-## 架构与 Orchestrator 工作流
+## 系统架构
 
 ```mermaid
 flowchart LR
-    subgraph AGY["Google Antigravity (Orchestrator)"]
-        P["Planner (强推理规划)<br/>读取 codex-orchestrator Rule"]
-        E["Executor (轻量执行/验收)<br/>遵循 codex-orchestration Skill"]
-        UI["右侧辅助面板<br/>Codex Monitor (3D 粒子球 · 中英切换)"]
+    subgraph Clients["双端 AI 客户端"]
+        AGY["Antigravity IDE / CLI<br/>(mcp-bridge Skill + MCP App)"]
+        CDX["Codex IDE / CLI<br/>(mcp-bridge Skill)"]
     end
 
-    subgraph MCP["antigravity-codex-mcp (零依赖 Python)"]
-        SRV["run_server.py<br/>MCP Tools + ui://dashboard.html"]
-        PKG["codex_mcp/ 模块包<br/>client · discovery · git_audit · telemetry"]
+    subgraph Bridge["MCP Bridge 核心 (run_server.py · Python 3.11+ 标准库)"]
+        MCP["MCP STDIO 工具层<br/>18 bridge_* + 15 codex_*"]
+        COORD["BridgeCoordinator<br/>路由 · 锁 · 权限 · 审批 · Git 审计"]
+        WEB["本地回环控制台<br/>http://127.0.0.1:8765 (中文 / EN)"]
     end
 
-    CODEX["本机 OpenAI 官方 Codex<br/>codex app-server --stdio<br/>(官方进程直连，零代理)"]
+    subgraph Adapters["官方本机适配器（零凭证接触）"]
+        AGYA["Antigravity Adapter<br/>agy --output-format stream-json<br/>agy usage --json"]
+        CDXA["Codex Adapter<br/>codex app-server --stdio"]
+    end
 
-    P -->|"拆解并委派复杂编码 / 评审"| E
-    E <-->|"MCP stdio (精简 JSON 省 Token)"| SRV
-    SRV <--> UI
-    SRV <--> PKG
-    PKG <-->|"官方本地 JSON-RPC"| CODEX
+    subgraph State["本地持久化状态 (%LOCALAPPDATA%/AgentBridge)"]
+        TOML["bridge.toml<br/>白名单与安全策略"]
+        DB["bridge.db (SQLite WAL)<br/>任务 · 锁 · 审批 · 审计 · 模型偏好"]
+        LOCK["locks/*.lock<br/>跨进程操作系统互斥锁"]
+    end
+
+    AGY <--> MCP
+    CDX <--> MCP
+    WEB <--> COORD
+    MCP <--> COORD
+    COORD <--> AGYA
+    COORD <--> CDXA
+    COORD <--> TOML
+    COORD <--> DB
+    COORD <--> LOCK
 ```
 
 ---
 
 ## 快速开始
 
-### 1. 前置条件
-- Python **3.11+**（推荐 Python 3.13，**零外部依赖**，无需 `pip install`）
-- 本机已安装并登录 **OpenAI 官方 Codex**（桌面版或 CLI 均可，确认 `codex login` 状态正常）
+### 环境要求
 
-### 2. 克隆仓库并注册 MCP
+- **Python 3.11+**（无需 `pip install` 任何第三方依赖）
+- 本地已安装并登录 **Antigravity CLI (`agy`)** 与 **Codex CLI (`codex`)**
+- 可选：**Node.js 20+**（仅当你需要自行修改并重新构建前端 UI 时需要）
 
-```powershell
-git clone https://github.com/poliucode/antigravity-codex-mcp.git
-```
-
-打开 Antigravity 全局 MCP 配置文件 `~/.gemini/config/mcp_config.json`，参考 [examples/mcp_config.json](./examples/mcp_config.json) 添加 `"codex"` 服务（将路径替换为实际克隆路径）：
-
-```json
-{
-  "mcpServers": {
-    "codex": {
-      "command": "python",
-      "args": [
-        "C:/path/to/antigravity-codex-mcp/run_server.py"
-      ],
-      "enabled": true,
-      "tools": {
-        "codex_list_models": { "approval_mode": "approve" },
-        "codex_ask": { "approval_mode": "approve" },
-        "codex_run_task": { "approval_mode": "approve" },
-        "codex_start_task": { "approval_mode": "approve" },
-        "codex_task_status": { "approval_mode": "approve" },
-        "codex_cancel_task": { "approval_mode": "approve" },
-        "codex_manage_threads": { "approval_mode": "approve" },
-        "codex_open_monitor": { "approval_mode": "approve" },
-        "codex_open_status": { "approval_mode": "approve" },
-        "codex_get_telemetry": { "approval_mode": "approve" },
-        "codex_clear_telemetry": { "approval_mode": "approve" },
-        "codex_app_health": { "approval_mode": "approve" },
-        "codex_app_quota": { "approval_mode": "approve" },
-        "codex_app_models": { "approval_mode": "approve" },
-        "codex_app_threads": { "approval_mode": "approve" }
-      }
-    }
-  }
-}
-```
-
-运行一键环境自检：
+### 1. 克隆仓库并安装 `mcp-bridge` Skill
 
 ```powershell
-python run_server.py --doctor
+git clone https://github.com/KyleG129/mcp-bridge.git
+cd mcp-bridge
+
+# 一键将 mcp-bridge Skill 安装到 Antigravity (~/.agents/skills/) 与 Codex (~/.codex/skills/)
+python scripts/install_skill.py
 ```
 
-### 3. 开启 Orchestrator 自主分派（推荐）
-将仓库自带的规则与 Skill 模板复制到你的 Antigravity 全局配置目录：
-- Rule：[examples/rules/codex-orchestrator.md](./examples/rules/codex-orchestrator.md) → `~/.gemini/config/rules/codex-orchestrator.md`
-- Skill：[examples/skills/codex-orchestration/SKILL.md](./examples/skills/codex-orchestration/SKILL.md) → `~/.gemini/config/skills/codex-orchestration/SKILL.md`
+> `install_skill.py` 会在用户本地 Skill 目录中自动写入 `.repo_root` 指针文件（已被 `.gitignore` 忽略），因此安装后在任意项目目录中调用 `mcp-bridge` 都能自动定位本仓库，无需硬编码路径。
 
-刷新或重启 Antigravity MCP Servers 后即可生效。
+### 2. 运行本机健康检查
+
+```powershell
+python run_server.py --bridge-doctor
+```
+
+确认输出中 `antigravity.ok` 与 `codex.ok` 均为 `true`（Windows 上若 WindowsApps 路径触发权限拒绝，系统会自动回退到 VS Code 扩展或沙箱二进制）。
+
+### 3. 启动可视化控制台
+
+- **方式 A（Windows 一键脚本）**：双击或命令行运行仓库根目录的 `start_console.cmd`（支持可选端口参数，例如 `start_console.cmd 8765`）。
+- **方式 B（跨平台命令）**：
+  ```powershell
+  python run_server.py --web-ui --ui-port 8765
+  ```
+  浏览器访问 `http://127.0.0.1:8765`（仅监听本机回环地址 `127.0.0.1`）。
+- **方式 C（在 Antigravity 内直接打开）**：注册 MCP 后，在对话框中调用 `bridge_open_console`。
 
 ---
 
-## MCP 工具与资源一览
+## `mcp-bridge` Skill 使用指南
 
-| 名称 | 类型 | 可见性 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `codex_list_models` | 只读查询 | Model | 列出本机官方 Codex 可用模型、推理等级与默认配置 |
-| `codex_ask` | 只读问答 | Model | 只读技术咨询、架构二审、根因分析与代码评审（聊天内零卡片干扰） |
-| `codex_run_task` | 同步任务 | Model | 在指定 `cwd` 串行执行编码任务，返回精简 JSON、`changed_files` 与 `diff_stat` |
-| `codex_start_task` | 异步任务 | Model | 后台启动长耗时任务并立即返回 `job_id` |
-| `codex_task_status` | 状态查询 | Model | 查询异步任务实时进度、模型、耗时与最终结果 |
-| `codex_cancel_task` | 任务控制 | Model + App | 中断运行中的异步任务 |
-| `codex_manage_threads` | 会话管理 | Model | 查看活跃 `thread_id`、关闭或重置 `app-server` 进程 |
-| `codex_open_monitor` | Dashboard | Model + 左侧全局 | 打开完整全局 **Codex Monitor**（5h/周官方额度、KPI、7 天趋势、历史、线程管控） |
-| `codex_open_status` | Sidebar | Model + 右侧面板 | 在右侧辅助面板打开极简 **Codex Status**（仅展示当前任务执行进度与 4 态变形粒子球） |
-| `codex_get_telemetry` | 数据拉取 | App-only | 供面板轮询实时在途调用、7 天趋势、统计与历史（零主模型 Token） |
-| `codex_clear_telemetry` | 数据清理 | App-only | 清空本地持久化遥测记录 |
-| `codex_app_health` | 健康诊断 | App-only | 供面板展示官方协议直连状态、认证模式、二进制路径与 UI 产物健康度 |
-| `codex_app_quota` | 官方额度 | App-only | 通过官方 `account/rateLimits/read` 读取 5 小时额度与周额度（60s 缓存，零主模型 Token） |
-| `codex_app_models` | 模型列表 | App-only | 供「系统与线程」面板读取本机 Codex 模型矩阵 |
-| `codex_app_threads` | 线程管控 | App-only | 供「系统与线程」面板列出、关闭或重置 `app-server` 线程 |
+安装完成后，无需手动编辑 `bridge.toml` 或客户端 MCP 配置文件。直接在 **Antigravity** 或 **Codex** 的项目对话框中输入：
 
-`codex_ask` 和 `codex_run_task` 的 `sync_wait_sec` 默认是 120 秒，上限 150 秒。设为 `0` 可立即获取结果或后台交接。达到同步等待期限时，服务会在 180 秒 MCP 超时前返回 `status="running"` 和 `job_id`，Codex 继续在后台运行。使用 `codex_task_status(job_id=..., wait_sec=120)` 长轮询直到任务进入终态。省略 `wait_sec` 或设为 `0` 时立即返回当前状态。
+> 「开启 mcp-bridge，用 Antigravity 作为主控，把当前目录加入协作白名单」
 
----
+Skill 会按以下安全流程执行：
 
-## 环境变量说明
+1. **只读环境探测**：执行 `bridge_setup.py status --workspace "<cwd>"`，检查当前目录是否已登记、当前主控及双端 MCP 注册状态。
+2. **人工显式确认**：绝不擅自修改配置，向用户确认「谁担任主控」以及「是否将当前目录加入允许受控写入的白名单」。
+3. **一键落盘与热加载**：执行 `bridge_setup.py setup --workspace "<cwd>" --leader <antigravity|codex> --register-mcp`：
+   - 去重写入 `%LOCALAPPDATA%\AgentBridge\bridge.toml`（macOS/Linux 为 `~/.local/share/AgentBridge/bridge.toml`）；
+   - 同步写入 SQLite 状态库；
+   - 自动向 Antigravity 与 Codex 客户端注册 `agent-bridge` MCP（已注册则跳过）；
+   - 若服务已在运行，新白名单工作区自动热加载，无需重启。
+4. **日常协作常用指令**：
+   - 切换主控：`把主控切换为 Codex`（调用 `bridge_select_leader`）
+   - 委派任务：`让 Codex 在当前目录实现 XXX 并运行单元测试`（主控封装结构化 Task Brief 调用 `bridge_delegate`）
+   - 审查与返工：`查看这次任务的 Git Diff，如果有问题让它按验收标准返工`（调用 `bridge_get_diff` / `bridge_request_rework`）
+   - 移除白名单：`python scripts/bridge_setup.py remove-workspace --workspace "<cwd>"`
 
-| 变量名 | 默认值 | 说明 |
-| :--- | :--- | :--- |
-| `CODEX_BIN` | 自动探测 | 显式指定官方 `codex.exe`（或 `codex`）可执行文件路径 |
-| `CODEX_ALLOW_API_KEY` | 未开启 | 设为 `1` / `true` 时使用官方 `OPENAI_API_KEY` / `CODEX_API_KEY` 按量计费 |
-| `CODEX_TELEMETRY_FILE` | `~/.gemini/config/codex-mcp-telemetry.jsonl` | 自定义本机遥测历史文件路径 |
-| `CODEX_DEFAULT_TIMEOUT_SEC` | `ask=600` / `run=900` / `start=1800` | 全局覆盖默认空闲无响应超时（秒）；Codex 持续输出推理或工具事件时会自动续期，不误杀长思考任务 |
-| `CODEX_MCP_SYNC_WAIT_SEC` | `120` | 未传 `sync_wait_sec` 时的同步等待秒数，范围 0–150 |
+完整 Skill 指令文件位于 [examples/skills/mcp-bridge/SKILL.md](./examples/skills/mcp-bridge/SKILL.md)。
 
 ---
 
-## 二次开发与测试
+## Web 控制台页面说明
+
+控制台提供 **6 个核心工作页面**、**右侧滑出详情抽屉**与 **4 类操作弹窗**，全部数据均直连本机 `BridgeCoordinator`（绝无模拟假数据），并支持在浏览器与 Antigravity MCP App 中无缝运行。
+
+### 0. 顶部栏与左侧导航（中英文一键切换）
+
+- **左侧固定导航栏**：
+  - 顶部品牌入口与主要操作按钮 **「新建委派任务 / New Delegation」**（点击打开结构化委派弹窗）；
+  - 6 个功能页面导航项，实时展示「运行中任务数」与「待审批数」角标；
+  - 底部常驻 **运行环境状态**（Antigravity 与 Codex 实时在线/离线指示灯）。
+- **顶部轻量信息栏**：
+  - 左侧显示面包屑定位（窄屏自动折叠为抽屉菜单按钮）；
+  - 右侧显示最近同步时间戳、**`EN / 中文` 实时语言切换按钮**（持久化至浏览器 `localStorage`）以及全局 **「刷新」** 按钮（同步刷新运行状态与双端额度）。
+
+---
+
+### 1. 总览（Overview）
+
+总览页是日常双 AI 协作的主驾驶舱，自上而下分为 5 个信息区块：
+
+1. **主控协作关系条**：明确展示当前 `主控 → 执行方` 路由方向与「手动主控模式」提示，右侧提供「切换主控」按钮（弹出二次确认框，且切换仅影响后续新建委派，不中断正在运行的任务）。
+2. **Agent 状态区**：并排展示 **Antigravity** 与 **Codex** 两张状态卡，包含在线/离线徽章、主控/执行方身份标识、本机版本号、当前生效模型与推理强度、可用模型总数，点击「模型配置」可独立修改该 Agent 的默认委派模型与推理强度。
+3. **模型额度区**：独立自适应双列卡片区，实时展示来自本机 `agy usage` 与 `Codex App Server` 的真实额度：
+   - **Gemini 模型组**（Antigravity）
+   - **ChatGPT Plus / Pro / Team 订阅额度**（Codex）
+   - **Claude / GPT 模型组**（Antigravity）
+   - 每张卡片展示 **5 小时剩余** 与 **每周剩余** 进度条、剩余百分比、重置倒计时与健康状态标签（正常 / 额度偏低 / 已耗尽）。
+4. **当前工作区与任务摘要（双栏）**：
+   - 左侧展示当前主工作区名称、本地完整路径（支持一键复制）、写入权限徽章、跨进程锁状态，以及「工作区详情」抽屉和「检查环境」快捷按钮；
+   - 右侧展示「运行中 / 待审批 / 最近失败」三项核心指标及最近 4 条委派任务预览（自动清洗 Markdown 标记并提炼错误原因）。
+5. **待处理事项**：汇总所有尚未处理的**高风险待审批项**与**近期失败任务**，提供一键跳转审批页或展开任务详情抽屉的入口。
+
+---
+
+### 2. 工作区（Workspaces）
+
+集中管理所有已登记的白名单协作目录与并发写入锁：
+
+- **白名单数据表**：列出每个工作区的名称、规范化绝对路径（一键复制）、写入权限策略（允许工作区内受控写入）、实时锁状态（未锁定 / 已锁定及持锁 Agent）与最近活动时间。
+- **工作区详情抽屉**：点击行尾「详情」滑出右侧抽屉，展示完整路径、白名单状态、允许边界说明、当前持锁任务 ID、进程 PID、锁获取时间以及该工作区最近 6 条关联任务。
+- **安全策略说明**：展示当前生效的 `bridge.toml` 配置文件路径，以及路径穿越拦截、符号链接越界校验与工作区外写入默认拒绝策略。
+
+---
+
+### 3. 任务与执行（Tasks & Runs）
+
+跟踪双端所有委派任务的完整生命周期：
+
+- **顶部状态汇总条**：实时统计运行中、已完成、失败任务数量。
+- **运行中的任务列表**：展示任务 ID、状态徽章、执行模式（`workspace-write` / `read-only`）、委派方向、实际使用模型、实时进度备注与目标工作区，支持随时打开详情或点击「取消」终止子进程树并释放工作区锁。
+- **历史任务表格**：记录全部历史委派任务（最多展示最近 50 条），包含任务 ID 复制、委派方向、终态徽章、实际模型、清洗后的执行摘要/错误摘要、变更文件数（点击直接跳转至该任务的 Git 变更审查页）与创建时间。
+- **任务详情抽屉**：展示任务完整元数据、Thread / Conversation ID（支持复制）、原始错误信息、完整执行摘要、白名单测试命令执行结果（退出码与标准输出/错误输出）、变更文件列表，以及「取消任务」或「重试 / 发起返工」弹窗入口。
+
+---
+
+### 4. Git 变更审查（Git Changes Review）
+
+面向代码验收的只读 Diff 审查视图（系统**绝不自动执行 `git commit` 或 `git push`**）：
+
+- **顶部任务选择器**：按任务 ID、委派方向、变更文件数与时间快速切换待审查任务，右侧提供「要求返工」按钮。
+- **越界安全告警条**：若 Git 审计检测到任何工作区外文件变动，顶部自动弹出醒目红色告警。
+- **变更统计栏**：展示当前 Git 分支、基准 `HEAD` 提交短哈希、变更文件总数、新增行数 (`+N`) 与删除行数 (`-N`)，支持在 **统一视图（Unified）** 与 **并排视图（Split）** 之间一键切换，并可复制完整 Diff。
+- **左右双栏阅读区**：左侧为变更文件树（带 `A` 新增 / `M` 修改 / `D` 删除色标，支持按单文件过滤或查看全部变更），右侧为高对比度等宽代码 Diff 阅读面板。
+
+---
+
+### 5. 审批与审计（Approvals & Audit）
+
+提供高风险人工决策中心与完整可追溯审计日志，顶部支持两个子标签页切换：
+
+- **待审批队列（Pending Approvals）**：
+  - 当执行方请求执行高风险命令或越界操作时，任务自动挂起进入 `waiting_approval` 状态并出现在此队列；
+  - 展示风险等级、操作名称、发起 Agent、关联任务 ID、请求时间与已脱敏的操作详情；
+  - 用户可直接点击 **「批准」**、**「拒绝」** 或 **「中止」** 完成实时决策。
+- **审计时间线（Audit Timeline）**：
+  - 按精确到秒的时间戳倒序记录每一次主控切换、模型变更、任务委派/完成/失败/取消、工作区锁获取/释放/回收、权限拦截、高风险审批与测试运行事件；
+  - 支持按 **全部 / 任务 / 审批 / 权限 / 模型与主控 / 锁状态** 6 类标签快速筛选；
+  - 每条记录支持展开查看并复制完整脱敏后的原始 JSON 载荷。
+
+---
+
+### 6. 设置（Settings）
+
+管理本地默认配置并只读检视当前生效的安全边界：
+
+- **默认委派模型与推理强度**：分别为 Antigravity 与 Codex 配置默认执行模型及推理强度（保存至本地 SQLite 状态库，供后续未显式指定模型的委派任务自动使用）。
+- **主控模式**：查看当前主控并触发手动主控切换确认弹窗。
+- **运行环境状态**：列出本机检测到的 Antigravity 与 Codex 在线状态、版本号与真实可执行文件路径（支持一键复制，右上角「重新检查环境」可主动重新探测）。
+- **工作区安全策略（来自 `bridge.toml`）**：只读展示当前生效的配置文件路径、SQLite 状态库路径、默认执行模式、是否仅允许白名单工作区、单层委派限制、Codex 审批策略与最大自动返工轮次，确保前端无法绕过本地安全策略。
+
+---
+
+## MCP 工具参考
+
+### 新增双向桥接工具（18 个 `bridge_*`）
+
+| 工具名 | 分类 | 说明 |
+| --- | --- | --- |
+| `bridge_status` | 状态总览 | 获取当前主控、双 Agent 健康状态、白名单工作区锁、活跃任务与待审批队列 |
+| `bridge_select_leader` | 主控管理 | 手动指定当前主控（`antigravity` 或 `codex`） |
+| `bridge_list_agents` | 运行环境 | 列出双端适配器可执行路径、版本与健康检查结果 |
+| `bridge_list_workspaces` | 工作区 | 列出已登记的白名单工作区及其跨进程锁状态 |
+| `bridge_delegate` | 任务委派 | 由当前主控向另一 Agent 发起结构化 Task Brief 委派任务（自动加锁与 Git 审计） |
+| `bridge_request_rework` | 受控返工 | 基于审查意见或失败测试发起返工（最多 2 轮，禁止删弱测试，超限交还用户） |
+| `bridge_task_status` | 任务监控 | 查询委派任务状态与进度备注（支持 `wait_sec` 长轮询） |
+| `bridge_task_history` | 任务历史 | 查询历史委派任务列表 |
+| `bridge_cancel_task` | 任务控制 | 取消运行中任务、终止子进程树并安全释放工作区锁 |
+| `bridge_get_result` | 结果验收 | 获取任务执行摘要、真实模型/推理强度、会话 ID、修改文件与测试结果 |
+| `bridge_get_diff` | Git 审查 | 获取任务前后的 Git 分支、HEAD、增删改文件清单、统计与完整 Unified Diff |
+| `bridge_pending_approvals` | 审批队列 | 列出当前挂起待用户决策的高风险审批请求 |
+| `bridge_respond_approval` | 审批决策 | 对指定审批项执行 `approve` / `reject` / `cancel` |
+| `bridge_get_audit_log` | 审计追溯 | 查询脱敏后的安全审计事件日志 |
+| `bridge_run_tests` | 验证测试 | 在已登记白名单工作区内执行白名单测试/Lint/构建命令 |
+| `bridge_get_quotas` | 额度与模型 | 聚合读取 Antigravity 与 Codex 实时额度、可用模型列表与当前偏好 |
+| `bridge_set_model` | 模型偏好 | 持久化设置 Antigravity 或 Codex 的默认委派模型与推理强度 |
+| `bridge_open_console` | 可视化面板 | 在支持 MCP Apps 的客户端中打开双向 AI 协作控制台界面 |
+
+### 兼容保留的原版 Codex 工具（15 个 `codex_*`）
+
+完整保留上游 `antigravity-codex-mcp` 的全部工具（`codex_list_models`、`codex_ask`、`codex_run_task`、`codex_start_task`、`codex_task_status`、`codex_cancel_task`、`codex_manage_threads`、`codex_open_monitor`、`codex_open_status` 以及内部 App-only 遥测与额度工具），老工作流零破坏平滑升级。
+
+---
+
+## 安全与隐私保障
+
+1. **零凭证与零 Cookie 接触**：不读取、不提取、不转发 `~/.codex` 或 Antigravity 的任何 Cookie、Session、OAuth Token 或 API Key；全部鉴权交由官方本机 CLI 与 App Server 自行维护。
+2. **敏感信息自动脱敏**：`bridge_core/permission_manager.py` 内置 `redact_secrets()`，所有落盘日志、审批详情、Git Diff、测试输出与审计事件在写入前均自动脱敏潜在密钥与凭据。
+3. **严格工作区边界**：所有目标路径经过规范化与 `realpath` 校验，默认拦截非白名单目录、`..` 路径穿越、前缀伪装目录及指向工作区外的符号链接。
+4. **跨进程并发锁保护**：结合操作系统级文件锁（`locks/*.lock`）与 SQLite WAL 租约心跳 + PID 存活探测，确保同一工作区同一时间至多有一个写入任务。
+5. **高危操作拦截与人工审批**：默认禁止访问密钥文件、执行 `git reset --hard`、`git clean -fd`、`git push`、批量破坏性删除与越界写操作；所有代码提交由用户审查 Diff 后手动完成。
+6. **单层委派防死循环**：执行方严禁再次委派任务，彻底杜绝双 Agent 互踢循环与失控 Token 消耗。
+
+---
+
+## 本地开发与测试
+
+### 运行全部单元测试（零外部依赖）
 
 ```powershell
-# 运行 Python 单元测试（零依赖）
-python -m unittest discover -s tests -v
-
-# 修改 ui/src/ 后重新打包单文件 UI
-cd ui && npm install && npm run build
+python -m unittest discover -s tests -p "test_*.py"
 ```
 
-版本变更记录请参见 [CHANGELOG.md](./CHANGELOG.md)。
+### 修改并重新构建前端控制台 UI
 
-## 任务与数据边界
+```powershell
+cd ui
+npm install
+npm run build
+```
 
-写任务按规范化后的 Git 根目录在当前 MCP 服务进程内串行；其他进程或编辑器的写入仍需自行协调。复用线程时会在 turn/start 中显式应用本次请求的 cwd、sandboxPolicy 和禁止审批策略，防止继承旧线程的权限与目录。
+构建产物将输出至 `ui/dist/bridge-dashboard.html`（单文件自包含 HTML，后端自动加载）。
 
-异步任务最多接收 16 个未完成任务，保留最近约 200 条完成记录；状态持久化在遥测目录旁的 `codex-mcp-jobs.json`。服务重启后未完成任务显示 `interrupted`，不自动重试；先检查工作区。取消先进入 `cancelling`，收到中断结果后才显示 `cancelled`；如果任务抢先完成则显示 `completed`。
+### 项目目录概览
 
-遥测默认保存提示词与回答片段、步骤、文件路径。`CODEX_TELEMETRY=0` 禁止写入遥测历史，`CODEX_TELEMETRY_CONTENT=0` 隐藏遥测中的提示词、回答与步骤内容；不会删除既有记录。异步任务记录独立保存任务结果，以上开关不清除它们。
+```text
+mcp-bridge/
+├── run_server.py                  # MCP STDIO 与本地 Web 控制台统一入口
+├── start_console.cmd              # Windows 一键启动控制台脚本
+├── bridge_core/                   # 双向协作引擎（路由、锁、权限、审批、审计、SQLite、Web 服务）
+├── antigravity_mcp/               # Antigravity CLI 流式适配器与额度解析
+├── codex_mcp/                     # Codex App Server 适配器与审批路由
+├── scripts/
+│   ├── bridge_setup.py            # mcp-bridge Skill 对话式一键配置工具
+│   └── install_skill.py           # Skill 双端自动安装脚本
+├── examples/skills/mcp-bridge/    # mcp-bridge Skill 标准包
+├── config/                        # bridge.example.toml 与 mcp_config.example.json 模板
+├── ui/                            # TypeScript + Vite 单文件控制台源码与预编译 dist/
+├── docs/                          # 详细架构与运维文档
+└── tests/                         # 完整单元测试与双向协作集成测试（70+ 用例）
+```
 
-Git 审计比较执行前后状态及 HEAD，覆盖任务期间提交的文件。它不是完整操作日志；未跟踪文件内容不计入 diff_stat，统计可能含同一路径原有改动。
+---
+
+## 开源协议
+
+本项目基于 **[MIT License](./LICENSE)** 开源发布。  
+衍生自 [poliucode/antigravity-codex-mcp](https://github.com/poliucode/antigravity-codex-mcp)，并完整保留上游 MIT 版权声明。

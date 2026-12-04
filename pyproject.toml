@@ -18,4 +18,4 @@ Repository = "https://github.com/poliucode/antigravity-codex-mcp"
 Issues = "https://github.com/poliucode/antigravity-codex-mcp/issues"
 
 [tool.setuptools.packages.find]
-include = ["codex_mcp*"]
+include = ["codex_mcp*", "antigravity_mcp*", "bridge_core*"]

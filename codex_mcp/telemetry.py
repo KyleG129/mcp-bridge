@@ -59,12 +59,14 @@ class TelemetryStore:
         prompt: str,
         thread_id: str | None = None,
         job_id: str | None = None,
+        agent: str = "codex",
     ) -> str:
         call_id = uuid.uuid4().hex[:12]
         now_dt = datetime.now().astimezone()
         entry: dict[str, Any] = {
             "call_id": call_id,
             "job_id": job_id,
+            "agent": agent,
             "tool": tool,
             "status": "running",
             "timestamp": now_dt.isoformat(timespec="seconds"),
@@ -130,6 +132,7 @@ class TelemetryStore:
             record: dict[str, Any] = {
                 "call_id": call_id,
                 "job_id": active.get("job_id"),
+                "agent": active.get("agent") or "codex",
                 "timestamp": active.get("timestamp") or now_dt.isoformat(timespec="seconds"),
                 "date": now_dt.strftime("%Y-%m-%d"),
                 "tool": active.get("tool") or "codex_ask",
