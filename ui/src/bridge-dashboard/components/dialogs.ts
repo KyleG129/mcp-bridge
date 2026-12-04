@@ -14,7 +14,7 @@ export function renderConfirmLeaderDialog(params: {
   const targetName = agentDisplay(targetLeader);
   const execName = targetLeader === "antigravity" ? "Codex" : "Antigravity";
   return `
-    <div class="backdrop" data-action="close-dialog">
+    <div class="backdrop" data-backdrop="dialog">
       <div class="dialog" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <h3 class="dialog-title">${esc(tr("确认切换主控", "Confirm Leader Switch"))}</h3>
@@ -101,7 +101,7 @@ export function renderModelConfigDialog(params: {
   }
 
   return `
-    <div class="backdrop" data-action="close-dialog">
+    <div class="backdrop" data-backdrop="dialog">
       <div class="dialog" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <h3 class="dialog-title">${esc(title)}</h3>
@@ -142,7 +142,7 @@ export function renderDelegateDialog(params: {
   const workspaces = status?.workspaces || [];
 
   return `
-    <div class="backdrop" data-action="close-dialog">
+    <div class="backdrop" data-backdrop="dialog">
       <div class="dialog dialog-lg" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <h3 class="dialog-title">${esc(tr("新建委派任务", "New Delegated Task"))}</h3>
@@ -202,7 +202,7 @@ export function renderReworkDialog(params: {
 }): string {
   const { taskId, submitting, error } = params;
   return `
-    <div class="backdrop" data-action="close-dialog">
+    <div class="backdrop" data-backdrop="dialog">
       <div class="dialog dialog-lg" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <h3 class="dialog-title">${esc(tr("发起受控返工", "Request Controlled Rework"))} · <span class="mono">${esc(taskId)}</span></h3>
@@ -238,7 +238,7 @@ export function renderCustomAgentDialog(params: {
 }): string {
   const { editing, submitting, error } = params;
   return `
-    <div class="backdrop" data-action="close-dialog">
+    <div class="backdrop" data-backdrop="dialog">
       <div class="dialog dialog-lg" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <h3 class="dialog-title">${esc(editing ? tr("编辑 API 模型成员", "Edit API Model") : tr("添加自定义 API 模型成员", "Add Custom API Model"))}</h3>
@@ -304,7 +304,7 @@ export function renderNewRoomDialog(params: {
   const { status, submitting, error } = params;
   const workspaces = status?.workspaces || [];
   return `
-    <div class="backdrop" data-action="close-dialog">
+    <div class="backdrop" data-backdrop="dialog">
       <div class="dialog" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <h3 class="dialog-title">${esc(tr("新建协作群聊", "New Group Chat Room"))}</h3>
@@ -350,7 +350,7 @@ export function renderRenameRoomDialog(params: {
 }): string {
   const { roomId, currentTitle, submitting, error } = params;
   return `
-    <div class="backdrop" data-action="close-dialog">
+    <div class="backdrop" data-backdrop="dialog">
       <div class="dialog" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <h3 class="dialog-title">${esc(tr("重命名群聊", "Rename Room"))}</h3>
@@ -382,7 +382,7 @@ export function renderDeleteRoomDialog(params: {
 }): string {
   const { roomId, roomTitle, submitting, error } = params;
   return `
-    <div class="backdrop" data-action="close-dialog">
+    <div class="backdrop" data-backdrop="dialog">
       <div class="dialog" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <h3 class="dialog-title">${esc(tr("删除群聊确认", "Delete Room"))}</h3>

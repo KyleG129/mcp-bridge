@@ -11,6 +11,7 @@
 import antigravitySvg from "../../assets/agents/antigravity.svg";
 import claudePng from "../../assets/agents/claude.png";
 import codexSvg from "../../assets/agents/codex.svg";
+import workbuddyPng from "../../assets/agents/workbuddy.png";
 import { tr } from "../../i18n.js";
 import { esc } from "../common.js";
 
@@ -27,6 +28,7 @@ const OFFICIAL_LOGOS: Record<string, { src: string; alt: string }> = {
   antigravity: { src: svgToDataUri(antigravitySvg), alt: "Antigravity" },
   codex: { src: svgToDataUri(codexSvg), alt: "Codex" },
   claude: { src: claudePng, alt: "Claude Code" },
+  workbuddy: { src: workbuddyPng, alt: "WorkBuddy" },
 };
 
 function initialsFor(name: string, agentId: string): string {

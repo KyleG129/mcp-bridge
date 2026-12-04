@@ -110,6 +110,22 @@ def create_console_server(
                     limit = int(qs.get("limit", ["80"])[0])
                     self._send_json(HTTPStatus.OK, coordinator.chat_room.get_room_messages(room_id, limit=limit))
                     return
+                if path.startswith("/api/chat/rooms/") and path.endswith("/context"):
+                    room_id = path.split("/")[4]
+                    agent_id = qs.get("agent", [None])[0]
+                    self._send_json(HTTPStatus.OK, coordinator.context_manager.inspect_room_context(room_id, agent_id=agent_id))
+                    return
+                if path.startswith("/api/chat/rooms/") and path.endswith("/context/history"):
+                    room_id = path.split("/")[4]
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "room_id": room_id,
+                            "summaries": coordinator.store.list_room_summaries(room_id, limit=20),
+                            "usage": coordinator.store.list_context_usage(room_id=room_id, limit=30),
+                        },
+                    )
+                    return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
             except (ValueError, PermissionError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -213,8 +229,30 @@ def create_console_server(
                         content=str(body.get("content") or ""),
                         mode=body.get("mode") or None,
                         workspace_path=body.get("workspace_path") if "workspace_path" in body else None,
+                        context_mode=body.get("context_mode") or None,
                     )
                     self._send_json(HTTPStatus.OK, res)
+                    return
+                if path.startswith("/api/chat/rooms/") and path.endswith("/context/compact"):
+                    room_id = path.split("/")[4]
+                    res = coordinator.context_manager.compact_room(
+                        room_id,
+                        reason=str(body.get("reason") or "manual"),
+                        force=bool(body.get("force", True)),
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+                if path.startswith("/api/chat/rooms/") and path.endswith("/context/mode"):
+                    room_id = path.split("/")[4]
+                    mode = str(body.get("context_mode") or body.get("mode") or "balanced").strip().lower()
+                    updated = coordinator.chat_room.update_room(room_id, context_mode=mode)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "room": updated,
+                            "context": coordinator.context_manager.inspect_room_context(room_id),
+                        },
+                    )
                     return
                 if path.startswith("/api/chat/messages/") and path.endswith("/cancel"):
                     mid = path.split("/")[4]

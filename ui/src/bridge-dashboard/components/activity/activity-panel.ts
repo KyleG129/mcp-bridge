@@ -13,6 +13,8 @@ import type {
   ChatHandoffItem,
   ChatMemberItem,
   ChatMessageItem,
+  ContextAgentView,
+  RoomContextPayload,
 } from "../../types.js";
 import { renderAgentAvatar } from "../agents/agent-avatar.js";
 import { agentDisplay, cleanSummaryPreview, esc, formatShortTime, renderTaskStatusBadge } from "../common.js";
@@ -39,9 +41,222 @@ function auditShortTitle(eventType: string): string {
     approval_requested: ["发起审批", "Approval requested"],
     approval_responded: ["审批决策", "Approval decided"],
     leader_selected: ["切换主控", "Leader switched"],
+    agent_model_selected: ["切换成员模型", "Model updated"],
+    lock_acquired: ["获取工作区写锁", "Write lock acquired"],
+    lock_released: ["释放工作区写锁", "Write lock released"],
+    lock_reclaimed_stale: ["回收过期写锁", "Stale lock reclaimed"],
+    room_context_compacted: ["压缩房间上下文", "Context compacted"],
+    room_context_mode_updated: ["切换上下文模式", "Context mode updated"],
   };
   const pair = map[eventType];
   return pair ? tr(pair[0], pair[1]) : eventType;
+}
+
+function contextStatusLabel(status: string): { label: string; cls: string } {
+  switch (status) {
+    case "healthy":
+      return { label: tr("健康", "Healthy"), cls: "ctx-status-ok" };
+    case "warning":
+      return { label: tr("偏高", "Elevated"), cls: "ctx-status-warn" };
+    case "compact_recommended":
+      return { label: tr("建议压缩", "Compact suggested"), cls: "ctx-status-warn" };
+    case "hard_guard":
+      return { label: tr("接近上限", "Near limit"), cls: "ctx-status-danger" };
+    default:
+      return { label: tr("窗口未知", "Unknown window"), cls: "ctx-status-muted" };
+  }
+}
+
+function tokenQualityLabel(q: string): string {
+  switch (q) {
+    case "exact":
+      return tr("精确计数 (Exact)", "Exact");
+    case "reported":
+      return tr("Provider 实报 (Reported)", "Reported");
+    case "estimated":
+      return tr("本地估算 (Estimated)", "Estimated");
+    default:
+      return tr("未知 (Unknown)", "Unknown");
+  }
+}
+
+function renderContextInspectorSection(params: {
+  roomContext: RoomContextPayload | null;
+  contextInspectorOpen: boolean;
+  contextAgentId: string | null;
+  contextCompactConfirm: boolean;
+  contextCompacting: boolean;
+}): string {
+  const { roomContext, contextInspectorOpen, contextAgentId, contextCompactConfirm, contextCompacting } = params;
+  const agents = roomContext?.agents || [];
+  const selected: ContextAgentView | null =
+    agents.find((a) => contextAgentId && (a.agent_id === contextAgentId || a.handle === contextAgentId)) ||
+    roomContext?.selected_agent ||
+    agents[0] ||
+    null;
+
+  const mode = (roomContext?.context_mode || "balanced") as string;
+  const bd = selected?.estimated_breakdown || null;
+  const caps = selected?.capabilities || null;
+  const lastUsage = selected?.last_usage || null;
+  const latestSummary = roomContext?.latest_summary || null;
+
+  const summaryPill = bd
+    ? bd.usage_ratio !== null
+      ? `${Math.round(bd.usage_ratio * 100)}%`
+      : `~${bd.total_estimated} tok`
+    : tr("未知", "Unknown");
+
+  if (!contextInspectorOpen) {
+    return `
+      <div class="activity-section">
+        <button class="activity-sec-toggle" type="button" data-action="toggle-context-inspector">
+          <span class="activity-sec-title">${esc(tr("上下文 · Context", "Context"))}</span>
+          <span class="ctx-collapsed-meta num">${esc(mode.toUpperCase())} · ${esc(summaryPill)} ▸</span>
+        </button>
+      </div>
+    `;
+  }
+
+  const totalEst = Math.max(1, bd?.total_estimated || 0);
+  const rows = bd
+    ? [
+        { label: tr("系统与安全", "System & Safety"), val: bd.system },
+        { label: tr("项目记忆", "Project Memory"), val: bd.project_memory },
+        { label: tr("房间摘要", "Room Summary"), val: bd.room_summary },
+        { label: tr("近期对话", "Recent Messages"), val: bd.recent_messages },
+        { label: tr("任务上下文", "Task Context"), val: bd.task_context },
+      ]
+    : [];
+
+  const statusInfo = contextStatusLabel(bd?.status || "unknown");
+  const reportedActual = lastUsage && lastUsage.input_tokens_actual !== null ? lastUsage.input_tokens_actual : null;
+  const qualityStr = tokenQualityLabel(lastUsage?.token_count_quality || bd?.token_count_quality || "unknown");
+
+  return `
+    <div class="activity-section">
+      <button class="activity-sec-toggle open" type="button" data-action="toggle-context-inspector">
+        <span class="activity-sec-title">${esc(tr("上下文 · Context", "Context"))}</span>
+        <span class="ctx-collapsed-meta num">${esc(summaryPill)} ▾</span>
+      </button>
+
+      ${
+        !roomContext || !selected || !bd || !caps
+          ? `<div class="activity-empty">${esc(tr("打开群聊房间后可查看各成员上下文构成与估算。", "Open a room to inspect per-agent context breakdown."))}</div>`
+          : `
+        <div class="ctx-card">
+          <div class="ctx-top-row">
+            <select class="select ctx-agent-select" data-action="select-context-agent" aria-label="${esc(tr("选择查看的 Agent", "Select agent context"))}">
+              ${agents
+                .map(
+                  (a) =>
+                    `<option value="${esc(a.agent_id)}" ${a.agent_id === selected.agent_id ? "selected" : ""}>${esc(a.display_name)}${a.capabilities.model ? ` · ${esc(a.capabilities.model)}` : ""}</option>`,
+                )
+                .join("")}
+            </select>
+          </div>
+
+          <div class="ctx-mode-row" role="group" aria-label="${esc(tr("上下文模式", "Context mode"))}">
+            ${(["light", "balanced", "deep"] as const)
+              .map((m) => {
+                const label =
+                  m === "light"
+                    ? tr("轻量", "Light")
+                    : m === "balanced"
+                      ? tr("均衡", "Balanced")
+                      : tr("深度", "Deep");
+                return `<button class="ctx-mode-btn ${mode === m ? "active" : ""}" type="button" data-action="set-context-mode" data-mode="${m}" title="${m}">${esc(label)}</button>`;
+              })
+              .join("")}
+          </div>
+
+          <div class="ctx-usage-block">
+            <div class="ctx-usage-head">
+              <span class="ctx-usage-label">${esc(
+                bd.input_budget !== null
+                  ? tr("预估占用", "Estimated usage")
+                  : tr("下轮预估输入", "Next-turn estimate"),
+              )}</span>
+              <span class="num ctx-usage-val">${
+                bd.input_budget !== null && bd.usage_ratio !== null
+                  ? `${Math.round(bd.usage_ratio * 100)}% <span class="muted">(${bd.total_estimated} / ${bd.input_budget})</span>`
+                  : `~${bd.total_estimated} tok <span class="muted">· ${esc(tr("窗口 Unknown", "Window Unknown"))}</span>`
+              }</span>
+            </div>
+            ${
+              bd.input_budget !== null && bd.usage_ratio !== null
+                ? `<div class="ctx-bar-track"><div class="ctx-bar-fill ${bd.status === "hard_guard" ? "danger" : bd.status === "warning" || bd.status === "compact_recommended" ? "warn" : ""}" style="width:${Math.min(100, Math.max(2, Math.round(bd.usage_ratio * 100)))}%"></div></div>`
+                : ""
+            }
+            ${
+              reportedActual !== null
+                ? `<div class="ctx-reported-line num">${esc(tr("上轮实报输入：", "Last reported input: "))}${reportedActual} tok${lastUsage?.output_tokens_actual !== null && lastUsage?.output_tokens_actual !== undefined ? ` · ${esc(tr("输出", "out"))} ${lastUsage.output_tokens_actual}` : ""}</div>`
+                : ""
+            }
+          </div>
+
+          <div class="ctx-breakdown">
+            ${rows
+              .map((r) => {
+                const share = Math.round((r.val / totalEst) * 100);
+                return `
+                  <div class="ctx-bd-row">
+                    <span class="ctx-bd-name">${esc(r.label)}</span>
+                    <div class="ctx-bd-bar"><div class="ctx-bd-fill" style="width:${Math.min(100, Math.max(r.val > 0 ? 4 : 0, share))}%"></div></div>
+                    <span class="ctx-bd-num num">~${r.val}</span>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+
+          <div class="ctx-meta-grid">
+            <div class="ctx-meta-item">
+              <span class="muted">${esc(tr("状态", "Status"))}</span>
+              <span class="${statusInfo.cls}">${esc(statusInfo.label)}</span>
+            </div>
+            <div class="ctx-meta-item">
+              <span class="muted">${esc(tr("最近压缩", "Last compact"))}</span>
+              <span class="num">${latestSummary ? `v${latestSummary.version} · ${esc(formatShortTime(latestSummary.created_at))}` : esc(tr("无", "None"))}</span>
+            </div>
+            <div class="ctx-meta-item">
+              <span class="muted">${esc(tr("数据来源", "Token data"))}</span>
+              <span>${esc(qualityStr)}</span>
+            </div>
+            <div class="ctx-meta-item">
+              <span class="muted">${esc(tr("主控层", "Owner"))}</span>
+              <span>${esc(caps.context_owner === "native" || caps.context_owner === "cli_native" ? tr("CLI 原生会话", "CLI Native") : tr("Crew 管理", "Crew Managed"))}</span>
+            </div>
+          </div>
+
+          ${
+            contextCompactConfirm
+              ? `
+                <div class="ctx-confirm-box">
+                  <div class="ctx-confirm-text">${esc(
+                    tr(
+                      "将生成结构化房间摘要以缩减后续输入 Token，绝不删除任何原始聊天历史（v1 为零模型调用成本；若未来配置摘要模型则可能产生额外调用）。",
+                      "Generates a versioned Room Summary to reduce future input tokens without deleting any raw messages (zero LLM cost in v1; future LLM summarizers may incur extra usage).",
+                    ),
+                  )}</div>
+                  <div class="activity-card-actions">
+                    <button class="btn btn-primary btn-sm" type="button" data-action="confirm-compact-context" ${contextCompacting ? "disabled" : ""}>${esc(contextCompacting ? tr("压缩中…", "Compacting…") : tr("确认压缩", "Confirm Compact"))}</button>
+                    <button class="btn btn-ghost btn-sm" type="button" data-action="cancel-compact-context" ${contextCompacting ? "disabled" : ""}>${esc(tr("取消", "Cancel"))}</button>
+                  </div>
+                </div>
+              `
+              : `
+                <div class="ctx-actions-row">
+                  <button class="btn btn-sm" type="button" data-action="ask-compact-context">${esc(tr("立即压缩", "Compact now"))}</button>
+                  <span class="muted" style="font-size:11px;">/context · /compact</span>
+                </div>
+              `
+          }
+        </div>
+      `
+      }
+    </div>
+  `;
 }
 
 export function renderActivityPanelInner(params: {
@@ -51,8 +266,25 @@ export function renderActivityPanelInner(params: {
   members: ChatMemberItem[];
   history: BridgeTaskItem[];
   auditEvents: AuditEventItem[];
+  roomContext: RoomContextPayload | null;
+  contextInspectorOpen: boolean;
+  contextAgentId: string | null;
+  contextCompactConfirm: boolean;
+  contextCompacting: boolean;
 }): string {
-  const { status, messages, handoffs, members, history, auditEvents } = params;
+  const {
+    status,
+    messages,
+    handoffs,
+    members,
+    history,
+    auditEvents,
+    roomContext,
+    contextInspectorOpen,
+    contextAgentId,
+    contextCompactConfirm,
+    contextCompacting,
+  } = params;
   const memberById = new Map(members.map((m) => [m.agent_id, m]));
 
   // 1. Live active tasks (active_tasks from Bridge + queued/running messages in current room)
@@ -90,6 +322,14 @@ export function renderActivityPanelInner(params: {
   const recentAudit = auditEvents.slice(0, 6);
 
   return `
+    ${renderContextInspectorSection({
+      roomContext,
+      contextInspectorOpen,
+      contextAgentId,
+      contextCompactConfirm,
+      contextCompacting,
+    })}
+
     <div class="activity-section">
       <div class="activity-sec-head">
         <span class="activity-sec-title">${esc(tr("当前任务", "Active Tasks"))}</span>
@@ -312,8 +552,26 @@ export function renderActivityPanel(params: {
   members: ChatMemberItem[];
   history: BridgeTaskItem[];
   auditEvents: AuditEventItem[];
+  roomContext: RoomContextPayload | null;
+  contextInspectorOpen: boolean;
+  contextAgentId: string | null;
+  contextCompactConfirm: boolean;
+  contextCompacting: boolean;
 }): string {
-  const { open, status, messages, handoffs, members, history, auditEvents } = params;
+  const {
+    open,
+    status,
+    messages,
+    handoffs,
+    members,
+    history,
+    auditEvents,
+    roomContext,
+    contextInspectorOpen,
+    contextAgentId,
+    contextCompactConfirm,
+    contextCompacting,
+  } = params;
   if (!open) return "";
   return `
     <div class="activity-scrim" data-action="toggle-activity"></div>
@@ -323,7 +581,19 @@ export function renderActivityPanel(params: {
         <button class="icon-btn" type="button" data-action="toggle-activity" title="${esc(tr("收起 Activity 面板", "Collapse Activity panel"))}" aria-label="${esc(tr("收起 Activity 面板", "Collapse Activity panel"))}">${ICONS.close}</button>
       </div>
       <div class="activity-panel-body" id="activity-panel-host">
-        ${renderActivityPanelInner({ status, messages, handoffs, members, history, auditEvents })}
+        ${renderActivityPanelInner({
+          status,
+          messages,
+          handoffs,
+          members,
+          history,
+          auditEvents,
+          roomContext,
+          contextInspectorOpen,
+          contextAgentId,
+          contextCompactConfirm,
+          contextCompacting,
+        })}
       </div>
     </aside>
   `;

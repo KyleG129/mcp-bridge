@@ -1,7 +1,11 @@
-"""Official WorkBuddy / CodeBuddy CLI (`codebuddy`) subprocess adapter implementing AgentAdapter.
+"""Official WorkBuddy / CodeBuddy CLI (`codebuddy` / bundled `codebuddy-lite-wb.mjs`) adapter.
 
-Zero credential extraction: relies strictly on the official local `codebuddy` CLI, which
-automatically synchronizes with the user's logged-in WorkBuddy Desktop account.
+Zero credential extraction:
+- Never reads WorkBuddy / workbuddy-switch account tokens, cookies, or private auth DBs.
+- Discovers official CLI binaries on PATH or bundled inside the local WorkBuddy desktop installation
+  (optionally locating the install directory from `~/.wb-switch/workbuddy_exe.json` executable paths only).
+- Invokes the official CLI fresh on each task so switching accounts in WorkBuddy Desktop or
+  workbuddy-switch synchronizes automatically on the next turn without stale Crew-side account cache.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -23,13 +28,68 @@ from bridge_core.models import AgentAdapter, AgentId, TaskMode, TaskRequest, Tas
 from bridge_core.permission_manager import redact_secrets
 
 
-_WORKBUDDY_MODELS = [
-    {"id": "default", "display_name": "WorkBuddy Default"},
+_DEFAULT_WORKBUDDY_MODELS = [
+    {"id": "hy4std", "display_name": "Hunyuan 4 Standard (hy4std)"},
+    {"id": "deepseek-v4-pro", "display_name": "DeepSeek V4 Pro"},
+    {"id": "deepseek-v4.1-flash", "display_name": "DeepSeek V4.1 Flash"},
+    {"id": "glm-5.4", "display_name": "GLM 5.4"},
+    {"id": "kimi-k3.1-pro", "display_name": "Kimi K3.1 Pro"},
+    {"id": "minimax-m4", "display_name": "MiniMax M4"},
 ]
+
+_MODELS_HELP_RE = re.compile(r"Currently supported:\s*\(([^)]+)\)", re.IGNORECASE)
+
+
+def _discover_bundled_cli_in_dir(root_dir: Path) -> list[str]:
+    """Find bundled official `codebuddy-lite-wb.mjs` inside a WorkBuddy desktop install root."""
+    found: list[str] = []
+    direct = root_dir / "resources" / "app.asar.unpacked" / "cli" / "dist" / "codebuddy-lite-wb.mjs"
+    if direct.is_file():
+        found.append(str(direct))
+
+    versions_dir = root_dir / "versions"
+    if versions_dir.is_dir():
+        try:
+            subdirs = sorted(
+                (p for p in versions_dir.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                key=lambda p: p.name,
+                reverse=True,
+            )
+            for sub in subdirs:
+                cand = sub / "resources" / "app.asar.unpacked" / "cli" / "dist" / "codebuddy-lite-wb.mjs"
+                if cand.is_file():
+                    found.append(str(cand))
+        except OSError:
+            pass
+    return found
+
+
+def _workbuddy_install_roots_from_switch_config() -> list[Path]:
+    """Read ONLY executable install directory paths from ~/.wb-switch/workbuddy_exe.json (zero credentials)."""
+    cfg_path = Path.home() / ".wb-switch" / "workbuddy_exe.json"
+    if not cfg_path.is_file():
+        return []
+    roots: list[Path] = []
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            # Prefer CN WorkBuddy first, then AI variant, or any string executable path listed.
+            ordered_keys = ["cn", "ai", *[k for k in data.keys() if k not in {"cn", "ai"}]]
+            for key in ordered_keys:
+                val = data.get(key)
+                if isinstance(val, str) and val.strip():
+                    p = Path(val.strip())
+                    if p.is_dir():
+                        roots.append(p)
+                    elif p.parent.is_dir():
+                        roots.append(p.parent)
+    except Exception:
+        return []
+    return roots
 
 
 def find_workbuddy_exe(explicit: str | None = None) -> str:
-    """Locate the local official CodeBuddy / WorkBuddy CLI binary."""
+    """Locate official standalone CodeBuddy CLI or WorkBuddy Desktop's bundled official CLI."""
     candidates: list[str] = []
     for raw in (explicit, os.environ.get("WORKBUDDY_BIN"), os.environ.get("CODEBUDDY_BIN")):
         if raw and raw.strip():
@@ -50,6 +110,16 @@ def find_workbuddy_exe(explicit: str | None = None) -> str:
         if appdata:
             candidates.append(str(Path(appdata) / "npm" / "codebuddy.cmd"))
             candidates.append(str(Path(appdata) / "npm" / "workbuddy.cmd"))
+
+        # Check official WorkBuddy Desktop bundled CLI via install directories (incl. workbuddy-switch exe map)
+        install_roots = _workbuddy_install_roots_from_switch_config()
+        for env_prog in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(env_prog, "")
+            if base:
+                install_roots.append(Path(base) / "WorkBuddy")
+                install_roots.append(Path(base) / "WorkBuddyAI")
+        for root in install_roots:
+            candidates.extend(_discover_bundled_cli_in_dir(root))
     else:
         candidates.append(str(Path.home() / ".local" / "bin" / "codebuddy"))
         candidates.append("/usr/local/bin/codebuddy")
@@ -64,13 +134,22 @@ def find_workbuddy_exe(explicit: str | None = None) -> str:
             return os.path.abspath(path)
 
     raise FileNotFoundError(
-        "CodeBuddy CLI (`codebuddy`) not found. Install via `npm install -g @tencent-ai/codebuddy-code` "
-        "or set [agents].workbuddy_bin in bridge.toml (syncs automatically with WorkBuddy Desktop login)."
+        "CodeBuddy CLI (`codebuddy`) not found. Install WorkBuddy Desktop or run `npm install -g @tencent-ai/codebuddy-code`, "
+        "or set [agents].workbuddy_bin in bridge.toml."
     )
 
 
+def _command_prefix_for_binary(binary_path: str) -> list[str]:
+    """Invoke .mjs/.js bundled CLIs with node, and native/cmd binaries directly."""
+    lower = binary_path.lower()
+    if lower.endswith((".mjs", ".cjs", ".js")):
+        node_exe = shutil.which("node.exe" if sys.platform == "win32" else "node") or "node"
+        return [node_exe, binary_path]
+    return [binary_path]
+
+
 class WorkBuddyAdapter(AgentAdapter):
-    """Drives the local official CodeBuddy CLI (`codebuddy`) for WorkBuddy collaboration."""
+    """Drives the local official CodeBuddy / WorkBuddy CLI with live account sync."""
 
     agent_id = AgentId.WORKBUDDY.value
     handle = "workbuddy"
@@ -91,11 +170,16 @@ class WorkBuddyAdapter(AgentAdapter):
         self._lock = threading.Lock()
         self._active_procs: dict[str, subprocess.Popen[str]] = {}
         self._task_states: dict[str, dict[str, Any]] = {}
+        self._models_cache: list[dict[str, str]] | None = None
 
     @property
     def workbuddy_exe(self) -> str:
-        if not self._resolved_exe or not os.path.isfile(self._resolved_exe):
-            self._resolved_exe = find_workbuddy_exe(self._explicit_exe)
+        # Always re-resolve if explicit is unset so workbuddy-switch install/version updates take effect immediately.
+        if self._explicit_exe:
+            if not self._resolved_exe or not os.path.isfile(self._resolved_exe):
+                self._resolved_exe = find_workbuddy_exe(self._explicit_exe)
+            return self._resolved_exe
+        self._resolved_exe = find_workbuddy_exe(None)
         return self._resolved_exe
 
     def health_check(self) -> dict[str, Any]:
@@ -106,13 +190,15 @@ class WorkBuddyAdapter(AgentAdapter):
             "ok": False,
             "binary_path": None,
             "version": None,
+            "account_sync": "live_cli_inherit",
             "errors": [],
         }
         try:
             exe = self.workbuddy_exe
             report["binary_path"] = exe
+            cmd = [*_command_prefix_for_binary(exe), "--version"]
             proc = subprocess.run(
-                [exe, "--version"],
+                cmd,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -132,16 +218,40 @@ class WorkBuddyAdapter(AgentAdapter):
         return report
 
     def list_models(self) -> dict[str, Any]:
+        if self._models_cache is None:
+            models: list[dict[str, str]] = []
+            try:
+                exe = self.workbuddy_exe
+                proc = subprocess.run(
+                    [*_command_prefix_for_binary(exe), "--help"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=10.0,
+                    check=False,
+                )
+                m = _MODELS_HELP_RE.search(proc.stdout or "")
+                if m:
+                    for raw_id in m.group(1).split(","):
+                        mid = raw_id.strip()
+                        if mid:
+                            models.append({"id": mid, "display_name": mid})
+            except Exception:
+                pass
+            self._models_cache = models or list(_DEFAULT_WORKBUDDY_MODELS)
+
         return {
             "agent_id": self.agent_id,
-            "models": list(_WORKBUDDY_MODELS),
+            "models": list(self._models_cache),
             "supported_reasoning_efforts": ["low", "medium", "high"],
         }
 
     def build_command(self, task: TaskRequest) -> list[str]:
         perm_mode = "plan" if task.mode == TaskMode.READ_ONLY.value else "acceptEdits"
         cmd = [
-            self.workbuddy_exe,
+            *_command_prefix_for_binary(self.workbuddy_exe),
             "-p",
             "--output-format",
             "stream-json",
@@ -210,6 +320,7 @@ class WorkBuddyAdapter(AgentAdapter):
         timed_out = False
         session_id: str | None = task.session_id
         model_used: str | None = task.model
+        token_usage: dict[str, Any] | None = None
         text_chunks: list[str] = []
         result_text: str | None = None
         is_error_result = False
@@ -248,6 +359,8 @@ class WorkBuddyAdapter(AgentAdapter):
                     session_id = str(parsed["session_id"])
                 if parsed.get("model"):
                     model_used = str(parsed["model"])
+                if isinstance(parsed.get("usage"), dict):
+                    token_usage = parsed["usage"]
                 if etype == "assistant":
                     msg = parsed.get("message")
                     if isinstance(msg, dict):
@@ -299,6 +412,7 @@ class WorkBuddyAdapter(AgentAdapter):
             "reasoning_effort": task.reasoning_effort,
             "session_id": session_id,
             "conversation_id": session_id,
+            "token_usage": token_usage,
             "exit_code": exit_code,
             "error": error_msg,
         }

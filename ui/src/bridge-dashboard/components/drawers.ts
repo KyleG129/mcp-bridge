@@ -22,7 +22,7 @@ export function renderTaskDetailDrawer(params: {
   const { taskId, task, loading } = params;
   const files = task?.changed_files || [];
   return `
-    <div class="drawer-backdrop" data-action="close-drawer">
+    <div class="drawer-backdrop" data-backdrop="drawer">
       <aside class="drawer" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <div>
@@ -129,7 +129,7 @@ export function renderWorkspaceDetailDrawer(params: {
   const { workspace, recentTasks } = params;
   const related = recentTasks.filter((t) => t.workspace === workspace.canonical_path).slice(0, 6);
   return `
-    <div class="drawer-backdrop" data-action="close-drawer">
+    <div class="drawer-backdrop" data-backdrop="drawer">
       <aside class="drawer" role="dialog" aria-modal="true" data-stop-propagation="1">
         <div class="dialog-head">
           <div>

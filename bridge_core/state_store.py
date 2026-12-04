@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS chat_rooms (
     title TEXT NOT NULL,
     workspace_path TEXT,
     default_mode TEXT NOT NULL DEFAULT 'read-only',
+    context_mode TEXT NOT NULL DEFAULT 'balanced',
     favorite INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -179,6 +180,49 @@ CREATE TABLE IF NOT EXISTS chat_handoffs (
     decided_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS room_summaries (
+    summary_id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    summary_text TEXT NOT NULL,
+    covered_until_message_id TEXT,
+    source_message_ids_json TEXT NOT NULL DEFAULT '[]',
+    token_estimate INTEGER NOT NULL DEFAULT 0,
+    model_used TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_memories (
+    memory_id TEXT PRIMARY KEY,
+    workspace_key TEXT NOT NULL,
+    category TEXT NOT NULL,
+    content TEXT NOT NULL,
+    confidence TEXT NOT NULL DEFAULT 'observed',
+    source_refs_json TEXT NOT NULL DEFAULT '[]',
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS context_usage (
+    usage_id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    message_id TEXT,
+    task_id TEXT,
+    agent_handle TEXT NOT NULL,
+    model_used TEXT,
+    context_mode TEXT NOT NULL,
+    input_tokens_actual INTEGER,
+    input_tokens_estimated INTEGER NOT NULL DEFAULT 0,
+    output_tokens_actual INTEGER,
+    output_tokens_estimated INTEGER NOT NULL DEFAULT 0,
+    breakdown_json TEXT NOT NULL DEFAULT '{}',
+    token_count_quality TEXT NOT NULL DEFAULT 'estimated',
+    compaction_applied INTEGER NOT NULL DEFAULT 0,
+    compaction_reason TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_workspace ON tasks(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at DESC);
@@ -188,6 +232,9 @@ CREATE INDEX IF NOT EXISTS idx_audit_task ON audit_events(task_id);
 CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_events(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_room ON chat_messages(room_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_chat_handoffs_room ON chat_handoffs(room_id, status);
+CREATE INDEX IF NOT EXISTS idx_room_summaries_room ON room_summaries(room_id, version DESC);
+CREATE INDEX IF NOT EXISTS idx_project_memories_ws ON project_memories(workspace_key, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_context_usage_room ON context_usage(room_id, created_at DESC);
 """
 
 
@@ -242,6 +289,8 @@ class BridgeStateStore:
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_rooms)").fetchall()}
                 if "favorite" not in cols:
                     conn.execute("ALTER TABLE chat_rooms ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+                if "context_mode" not in cols:
+                    conn.execute("ALTER TABLE chat_rooms ADD COLUMN context_mode TEXT NOT NULL DEFAULT 'balanced'")
             finally:
                 conn.close()
 
@@ -874,6 +923,7 @@ class BridgeStateStore:
         title: str | None = None,
         workspace_path: str | None = None,
         default_mode: str | None = None,
+        context_mode: str | None = None,
         favorite: bool | None = None,
         clear_workspace: bool = False,
     ) -> dict[str, Any] | None:
@@ -890,6 +940,9 @@ class BridgeStateStore:
         if default_mode is not None:
             fields.append("default_mode = ?")
             params.append(default_mode)
+        if context_mode is not None:
+            fields.append("context_mode = ?")
+            params.append(context_mode)
         if favorite is not None:
             fields.append("favorite = ?")
             params.append(1 if favorite else 0)
@@ -1086,3 +1139,195 @@ class BridgeStateStore:
                 (status, dispatched_message_id, now, handoff_id),
             )
         return self.get_chat_handoff(handoff_id)
+
+    # --- room_summaries / project_memories / context_usage (Crew Context Manager v1) ---
+
+    def create_room_summary(
+        self,
+        *,
+        room_id: str,
+        summary_text: str,
+        covered_until_message_id: str | None,
+        source_message_ids: list[str],
+        token_estimate: int,
+        model_used: str | None = None,
+    ) -> dict[str, Any]:
+        sid = "sum_" + uuid.uuid4().hex[:12]
+        now = utc_now_iso()
+        src_json = json.dumps(list(source_message_ids), ensure_ascii=False)
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(version), 0) AS max_v FROM room_summaries WHERE room_id = ?",
+                (room_id,),
+            ).fetchone()
+            next_version = int(row["max_v"]) + 1 if row else 1
+            conn.execute(
+                """
+                INSERT INTO room_summaries(
+                    summary_id, room_id, version, summary_text, covered_until_message_id,
+                    source_message_ids_json, token_estimate, model_used, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (sid, room_id, next_version, summary_text, covered_until_message_id, src_json, int(token_estimate), model_used, now),
+            )
+        rec = self.get_latest_room_summary(room_id)
+        assert rec is not None
+        return rec
+
+    def _hydrate_summary(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        raw = item.pop("source_message_ids_json", "[]")
+        try:
+            item["source_message_ids"] = json.loads(raw)
+        except ValueError:
+            item["source_message_ids"] = []
+        return item
+
+    def get_latest_room_summary(self, room_id: str) -> dict[str, Any] | None:
+        with self.read_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM room_summaries WHERE room_id = ? ORDER BY version DESC LIMIT 1",
+                (room_id,),
+            ).fetchone()
+            return self._hydrate_summary(row) if row else None
+
+    def list_room_summaries(self, room_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM room_summaries WHERE room_id = ? ORDER BY version DESC LIMIT ?",
+                (room_id, max(1, min(int(limit), 100))),
+            ).fetchall()
+            return [self._hydrate_summary(r) for r in rows]
+
+    def upsert_project_memory(
+        self,
+        *,
+        workspace_key: str,
+        category: str,
+        content: str,
+        confidence: str = "observed",
+        source_refs: list[str] | None = None,
+        memory_id: str | None = None,
+    ) -> dict[str, Any]:
+        mid = memory_id or ("mem_" + uuid.uuid4().hex[:12])
+        now = utc_now_iso()
+        refs_json = json.dumps(list(source_refs or []), ensure_ascii=False)
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO project_memories(
+                    memory_id, workspace_key, category, content, confidence,
+                    source_refs_json, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(memory_id) DO UPDATE SET
+                    category = excluded.category,
+                    content = excluded.content,
+                    confidence = excluded.confidence,
+                    source_refs_json = excluded.source_refs_json,
+                    version = project_memories.version + 1,
+                    updated_at = excluded.updated_at
+                """,
+                (mid, workspace_key.lower(), category, content, confidence, refs_json, now, now),
+            )
+            row = conn.execute("SELECT * FROM project_memories WHERE memory_id = ?", (mid,)).fetchone()
+            assert row is not None
+            item = dict(row)
+            item["source_refs"] = json.loads(item.pop("source_refs_json", "[]"))
+            return item
+
+    def list_project_memories(self, workspace_key: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM project_memories
+                WHERE workspace_key = ?
+                ORDER BY CASE confidence WHEN 'confirmed' THEN 0 WHEN 'observed' THEN 1 ELSE 2 END,
+                         updated_at DESC
+                LIMIT ?
+                """,
+                (workspace_key.lower(), max(1, min(int(limit), 100))),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                try:
+                    item["source_refs"] = json.loads(item.pop("source_refs_json", "[]"))
+                except ValueError:
+                    item["source_refs"] = []
+                out.append(item)
+            return out
+
+    def record_context_usage(
+        self,
+        *,
+        room_id: str,
+        agent_handle: str,
+        context_mode: str,
+        input_tokens_estimated: int,
+        output_tokens_estimated: int = 0,
+        input_tokens_actual: int | None = None,
+        output_tokens_actual: int | None = None,
+        model_used: str | None = None,
+        message_id: str | None = None,
+        task_id: str | None = None,
+        breakdown: dict[str, Any] | None = None,
+        token_count_quality: str = "estimated",
+        compaction_applied: bool = False,
+        compaction_reason: str | None = None,
+    ) -> dict[str, Any]:
+        uid = "usg_" + uuid.uuid4().hex[:12]
+        now = utc_now_iso()
+        b_json = json.dumps(breakdown or {}, ensure_ascii=False)
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO context_usage(
+                    usage_id, room_id, message_id, task_id, agent_handle, model_used,
+                    context_mode, input_tokens_actual, input_tokens_estimated,
+                    output_tokens_actual, output_tokens_estimated, breakdown_json,
+                    token_count_quality, compaction_applied, compaction_reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    room_id,
+                    message_id,
+                    task_id,
+                    agent_handle,
+                    model_used,
+                    context_mode,
+                    input_tokens_actual,
+                    int(input_tokens_estimated),
+                    output_tokens_actual,
+                    int(output_tokens_estimated),
+                    b_json,
+                    token_count_quality,
+                    1 if compaction_applied else 0,
+                    compaction_reason,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM context_usage WHERE usage_id = ?", (uid,)).fetchone()
+            assert row is not None
+            return self._hydrate_usage(row)
+
+    def _hydrate_usage(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["compaction_applied"] = bool(item.get("compaction_applied", 0))
+        raw = item.pop("breakdown_json", "{}")
+        try:
+            item["breakdown"] = json.loads(raw)
+        except ValueError:
+            item["breakdown"] = {}
+        return item
+
+    def list_context_usage(self, *, room_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        where = "WHERE room_id = ?" if room_id else ""
+        params: list[Any] = [room_id] if room_id else []
+        params.append(max(1, min(int(limit), 200)))
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM context_usage {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._hydrate_usage(r) for r in rows]

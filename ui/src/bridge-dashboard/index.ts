@@ -38,8 +38,10 @@ import type {
   ChatMemberItem,
   ChatMessageItem,
   ChatRoomItem,
+  ContextMode,
   CustomAgentItem,
   DualQuotaPayload,
+  RoomContextPayload,
   RouteId,
 } from "./types.js";
 
@@ -112,6 +114,13 @@ const state: {
   mentionQuery: string | null;
   mentionActiveIdx: number;
 
+  // Context Inspector 状态
+  roomContext: RoomContextPayload | null;
+  contextInspectorOpen: boolean;
+  contextAgentId: string | null;
+  contextCompactConfirm: boolean;
+  contextCompacting: boolean;
+
   // 弹窗与抽屉
   dialog: ActiveDialog;
   dialogSubmitting: boolean;
@@ -152,6 +161,12 @@ const state: {
   chatSending: false,
   mentionQuery: null,
   mentionActiveIdx: 0,
+
+  roomContext: null,
+  contextInspectorOpen: true,
+  contextAgentId: null,
+  contextCompactConfirm: false,
+  contextCompacting: false,
 
   dialog: null,
   dialogSubmitting: false,
@@ -382,6 +397,11 @@ function render(): void {
               members: state.chatMembers,
               history: state.history,
               auditEvents: state.auditEvents,
+              roomContext: state.roomContext,
+              contextInspectorOpen: state.contextInspectorOpen,
+              contextAgentId: state.contextAgentId,
+              contextCompactConfirm: state.contextCompactConfirm,
+              contextCompacting: state.contextCompacting,
             })}
           </div>
         `
@@ -459,12 +479,18 @@ async function loadChatRoomsAndMessages(patchFeedOnly = false): Promise<void> {
     }
     saveLastRoomId(state.activeRoomId);
     if (state.activeRoomId) {
-      const msgRes = await bridgeApi.getChatMessages(state.activeRoomId, 80);
+      const [msgRes, ctxRes] = await Promise.all([
+        bridgeApi.getChatMessages(state.activeRoomId, 80),
+        bridgeApi.getRoomContext(state.activeRoomId, state.contextAgentId).catch(() => null),
+      ]);
       state.chatMessages = msgRes.messages || [];
       state.chatHandoffs = msgRes.handoffs || [];
       if (msgRes.members) state.chatMembers = msgRes.members;
+      if (ctxRes) state.roomContext = ctxRes;
       const idx = state.chatRooms.findIndex((r) => r.room_id === msgRes.room.room_id);
       if (idx >= 0) state.chatRooms[idx] = { ...state.chatRooms[idx], ...msgRes.room };
+    } else {
+      state.roomContext = null;
     }
     if (patchFeedOnly && state.route === "chat") {
       const host = document.getElementById("chat-feed-host");
@@ -484,6 +510,11 @@ async function loadChatRoomsAndMessages(patchFeedOnly = false): Promise<void> {
           members: state.chatMembers,
           history: state.history,
           auditEvents: state.auditEvents,
+          roomContext: state.roomContext,
+          contextInspectorOpen: state.contextInspectorOpen,
+          contextAgentId: state.contextAgentId,
+          contextCompactConfirm: state.contextCompactConfirm,
+          contextCompacting: state.contextCompacting,
         });
       }
       if (host) return;
@@ -560,13 +591,39 @@ async function submitChatMessage(): Promise<void> {
   state.mentionQuery = null;
   render();
   try {
-    await bridgeApi.sendChatMessage(room.room_id, {
+    const res = await bridgeApi.sendChatMessage(room.room_id, {
       content,
       mode: room.default_mode,
       workspace_path: room.workspace_path || "",
     });
     state.chatDraft = "";
-    await loadChatRoomsAndMessages(false);
+    const taNow = document.getElementById("chat-composer-input") as HTMLTextAreaElement | null;
+    if (taNow) taNow.value = "";
+    const slashCmd = typeof res.slash_command === "string" ? res.slash_command : null;
+    if (slashCmd) {
+      if (res.context) state.roomContext = res.context as RoomContextPayload;
+      if (slashCmd === "context") {
+        state.activityOpen = true;
+        state.contextInspectorOpen = true;
+        showToast(tr("已打开上下文检查器 (Context Inspector)", "Opened Context Inspector"));
+      } else if (slashCmd === "context_mode") {
+        const nextMode = String(res.context_mode || "balanced");
+        showToast(tr(`已切换上下文模式为 ${nextMode}`, `Context mode switched to ${nextMode}`));
+        await loadChatRoomsAndMessages(false);
+      } else if (slashCmd === "compact") {
+        const comp = (res.compaction || {}) as { compacted?: boolean; summary?: { version?: number }; reason?: string };
+        state.activityOpen = true;
+        state.contextInspectorOpen = true;
+        if (comp.compacted) {
+          showToast(tr(`已生成摘要 v${comp.summary?.version ?? 1}（未删除任何原始消息）`, `Generated Room Summary v${comp.summary?.version ?? 1} (raw history preserved)`));
+        } else {
+          showToast(tr(`当前无需压缩：${comp.reason || "暂无可压缩消息"}`, `No compaction needed: ${comp.reason || "no messages"}`));
+        }
+        await loadChatRoomsAndMessages(false);
+      }
+    } else {
+      await loadChatRoomsAndMessages(false);
+    }
     const taAfter = document.getElementById("chat-composer-input") as HTMLTextAreaElement | null;
     if (taAfter) taAfter.focus();
   } catch (err) {
@@ -684,8 +741,8 @@ async function mount(): Promise<void> {
     const rawTarget = ev.target as HTMLElement | null;
     if (!rawTarget) return;
 
-    // Clicking backdrop closes dialog/drawer, while clicks inside dialog/drawer do not
-    if (rawTarget.dataset.action === "close-dialog") {
+    // Clicking backdrop closes dialog/drawer, while clicks inside dialog/drawer NEVER bubble to backdrop
+    if (rawTarget.dataset.backdrop === "dialog") {
       if (!state.dialogSubmitting) {
         state.dialog = null;
         state.dialogError = null;
@@ -693,7 +750,7 @@ async function mount(): Promise<void> {
       }
       return;
     }
-    if (rawTarget.dataset.action === "close-drawer") {
+    if (rawTarget.dataset.backdrop === "drawer") {
       state.drawer = null;
       render();
       return;
@@ -915,6 +972,57 @@ async function mount(): Promise<void> {
     } else if (action === "toggle-activity") {
       state.activityOpen = !state.activityOpen;
       render();
+    } else if (action === "toggle-context-inspector") {
+      state.contextInspectorOpen = !state.contextInspectorOpen;
+      state.contextCompactConfirm = false;
+      render();
+    } else if (action === "set-context-mode") {
+      const room = activeChatRoom();
+      const mode = (btn.dataset.mode || "balanced") as ContextMode;
+      if (room) {
+        try {
+          const res = await bridgeApi.setRoomContextMode(room.room_id, mode);
+          state.roomContext = res.context;
+          const idx = state.chatRooms.findIndex((r) => r.room_id === room.room_id);
+          if (idx >= 0) state.chatRooms[idx] = { ...state.chatRooms[idx], ...res.room };
+          render();
+          showToast(tr(`已切换上下文模式：${mode}`, `Context mode: ${mode}`));
+        } catch (err) {
+          showToast(`${tr("切换上下文模式失败：", "Failed to switch context mode: ")}${err instanceof Error ? err.message : String(err)}`, true);
+        }
+      }
+    } else if (action === "ask-compact-context") {
+      state.contextCompactConfirm = true;
+      render();
+    } else if (action === "cancel-compact-context") {
+      state.contextCompactConfirm = false;
+      render();
+    } else if (action === "confirm-compact-context") {
+      const room = activeChatRoom();
+      if (room && !state.contextCompacting) {
+        state.contextCompacting = true;
+        render();
+        try {
+          const res = (await bridgeApi.compactRoomContext(room.room_id, true)) as {
+            compacted?: boolean;
+            reason?: string;
+            summary?: { version?: number };
+          };
+          state.contextCompactConfirm = false;
+          state.roomContext = await bridgeApi.getRoomContext(room.room_id, state.contextAgentId);
+          await loadCoreData(false);
+          if (res.compacted) {
+            showToast(tr(`已生成房间摘要 v${res.summary?.version ?? 1}（历史消息完整保留）`, `Room Summary v${res.summary?.version ?? 1} created (history preserved)`));
+          } else {
+            showToast(tr(`未执行压缩：${res.reason || "暂无消息"}`, `Skipped compaction: ${res.reason || "no messages"}`));
+          }
+        } catch (err) {
+          showToast(`${tr("压缩失败：", "Compaction failed: ")}${err instanceof Error ? err.message : String(err)}`, true);
+        } finally {
+          state.contextCompacting = false;
+          render();
+        }
+      }
     } else if (action === "trigger-mention-picker") {
       const ta = document.getElementById("chat-composer-input") as HTMLTextAreaElement | null;
       if (ta) {
@@ -1057,6 +1165,13 @@ async function mount(): Promise<void> {
           showToast(`${tr("切换工作区失败：", "Failed to switch workspace: ")}${err instanceof Error ? err.message : String(err)}`, true);
         }
       }
+      return;
+    }
+    const selCtxAgent = target?.closest("select[data-action='select-context-agent']") as HTMLSelectElement | null;
+    if (selCtxAgent) {
+      state.contextAgentId = selCtxAgent.value || null;
+      render();
+      return;
     }
   });
 

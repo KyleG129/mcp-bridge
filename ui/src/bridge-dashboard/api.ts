@@ -11,8 +11,10 @@ import type {
   ChatMessagesPayload,
   ChatRoomItem,
   ChatRoomsPayload,
+  ContextMode,
   CustomAgentItem,
   DualQuotaPayload,
+  RoomContextPayload,
 } from "./types.js";
 
 export const IS_HTTP = window.location.protocol.startsWith("http");
@@ -227,9 +229,22 @@ export const bridgeApi = {
 
   sendChatMessage(
     roomId: string,
-    payload: { content: string; mode?: string; workspace_path?: string },
+    payload: { content: string; mode?: string; workspace_path?: string; context_mode?: string },
   ): Promise<Record<string, unknown>> {
     return httpPost(`/api/chat/rooms/${encodeURIComponent(roomId)}/send`, payload);
+  },
+
+  getRoomContext(roomId: string, agentId?: string | null): Promise<RoomContextPayload> {
+    const q = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : "";
+    return httpGet<RoomContextPayload>(`/api/chat/rooms/${encodeURIComponent(roomId)}/context${q}`);
+  },
+
+  compactRoomContext(roomId: string, force = true): Promise<Record<string, unknown>> {
+    return httpPost(`/api/chat/rooms/${encodeURIComponent(roomId)}/context/compact`, { force });
+  },
+
+  setRoomContextMode(roomId: string, contextMode: ContextMode): Promise<{ room: ChatRoomItem; context: RoomContextPayload }> {
+    return httpPost(`/api/chat/rooms/${encodeURIComponent(roomId)}/context/mode`, { context_mode: contextMode });
   },
 
   cancelChatMessage(messageId: string): Promise<Record<string, unknown>> {

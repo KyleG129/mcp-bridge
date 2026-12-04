@@ -60,11 +60,14 @@ export interface ChatMemberItem {
   env_configured?: boolean | null;
 }
 
+export type ContextMode = "light" | "balanced" | "deep";
+
 export interface ChatRoomItem {
   room_id: string;
   title: string;
   workspace_path?: string | null;
   default_mode: "read-only" | "workspace-write" | string;
+  context_mode?: ContextMode | string;
   favorite?: boolean;
   last_message_preview?: string;
   created_at: string;
@@ -114,6 +117,99 @@ export interface ChatMessagesPayload {
   messages: ChatMessageItem[];
   handoffs: ChatHandoffItem[];
   members: ChatMemberItem[];
+}
+
+export interface ContextBreakdown {
+  system: number;
+  project_memory: number;
+  room_summary: number;
+  recent_messages: number;
+  task_context: number;
+  tool_output: number;
+  total_estimated: number;
+  input_budget: number | null;
+  soft_cap: number;
+  usage_ratio: number | null;
+  status: "healthy" | "warning" | "compact_recommended" | "hard_guard" | "unknown" | string;
+  token_count_quality: "exact" | "reported" | "estimated" | "unknown" | string;
+  context_mode: ContextMode | string;
+  context_owner: "crew" | "cli_native" | string;
+  compaction_applied: boolean;
+  compaction_reason: string | null;
+  recent_messages_included: number;
+  recent_messages_total: number;
+}
+
+export interface ContextAgentCapabilities {
+  agent_id: string;
+  handle: string;
+  agent_kind: "cli" | "api" | string;
+  context_owner: "crew" | "cli_native" | string;
+  model: string | null;
+  context_window_tokens: number | null;
+  reserve_output_tokens: number | null;
+  supports_native_session: boolean;
+  supports_native_compact: boolean;
+  supports_actual_usage: boolean;
+  token_count_quality: string;
+}
+
+export interface RoomSummaryItem {
+  summary_id: string;
+  room_id: string;
+  version: number;
+  summary_text: string;
+  covered_until_message_id: string | null;
+  source_message_ids: string[];
+  token_estimate: number;
+  model_used: string | null;
+  created_at: string;
+}
+
+export interface ContextUsageItem {
+  usage_id: string;
+  room_id: string;
+  message_id: string | null;
+  task_id: string | null;
+  agent_handle: string;
+  model_used: string | null;
+  context_mode: string;
+  input_tokens_actual: number | null;
+  input_tokens_estimated: number;
+  output_tokens_actual: number | null;
+  output_tokens_estimated: number;
+  breakdown: Record<string, unknown>;
+  token_count_quality: string;
+  compaction_applied: boolean;
+  compaction_reason: string | null;
+  created_at: string;
+}
+
+export interface ContextAgentView {
+  agent_id: string;
+  handle: string;
+  display_name: string;
+  agent_kind: "cli" | "api" | string;
+  capabilities: ContextAgentCapabilities;
+  estimated_breakdown: ContextBreakdown;
+  last_usage: ContextUsageItem | null;
+}
+
+export interface RoomContextPayload {
+  room_id: string;
+  context_mode: ContextMode | string;
+  policy: {
+    warning_ratio: number;
+    compact_ratio: number;
+    hard_guard_ratio: number;
+    recent_history_ratio: number;
+    default_soft_cap_tokens: number;
+    compact_cooldown_sec: number;
+  };
+  latest_summary: RoomSummaryItem | null;
+  agents: ContextAgentView[];
+  selected_agent: ContextAgentView | null;
+  recent_usage: ContextUsageItem[];
 }
 
 export interface WorkspaceItem {

@@ -17,6 +17,7 @@ from bridge_core.approval_manager import ApprovalManager
 from bridge_core.audit import GitAuditor, run_workspace_test_command
 from bridge_core.chat_room import ChatRoomManager
 from bridge_core.config import load_bridge_config, setup_bridge_logger
+from bridge_core.context_manager import ContextManager
 from bridge_core.models import (
     AgentAdapter,
     AgentId,
@@ -121,6 +122,7 @@ class BridgeCoordinator:
 
         self.reload_custom_agents()
         self._register_agents_metadata()
+        self.context_manager = ContextManager(self)
         self.chat_room = ChatRoomManager(self)
         self.recover_on_startup()
 

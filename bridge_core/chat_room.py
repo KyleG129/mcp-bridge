@@ -15,6 +15,13 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
+from bridge_core.context_manager import (
+    VALID_CONTEXT_MODES,
+    build_handoff_brief,
+    estimate_tokens,
+    extract_actual_token_usage,
+    is_context_overflow_error,
+)
 from bridge_core.models import TaskMode, TaskStatus
 from bridge_core.permission_manager import redact_secrets
 
@@ -174,6 +181,7 @@ class ChatRoomManager:
         title: str | None = None,
         workspace_path: str | None = None,
         default_mode: str | None = None,
+        context_mode: str | None = None,
         favorite: bool | None = None,
     ) -> dict[str, Any]:
         room = self.coordinator.store.get_chat_room(room_id)
@@ -189,12 +197,15 @@ class ChatRoomManager:
                 _, resolved_ws = self.coordinator.workspace_guard.resolve_workspace(workspace_path.strip())
         if default_mode is not None and default_mode not in {TaskMode.READ_ONLY.value, TaskMode.WORKSPACE_WRITE.value}:
             raise ValueError("default_mode must be 'read-only' or 'workspace-write'.")
+        if context_mode is not None and context_mode not in VALID_CONTEXT_MODES:
+            raise ValueError("context_mode must be 'light', 'balanced', or 'deep'.")
         updated = self.coordinator.store.update_chat_room(
             room_id,
             title=title.strip()[:80] if isinstance(title, str) and title.strip() else None,
             workspace_path=resolved_ws,
             clear_workspace=clear_ws,
             default_mode=default_mode,
+            context_mode=context_mode,
             favorite=favorite,
         )
         assert updated is not None
@@ -265,56 +276,6 @@ class ChatRoomManager:
             raise ValueError(f"未识别到有效成员，请使用以下句柄之一：{available}")
         return targets
 
-    def _build_compact_prompt(
-        self,
-        *,
-        room: dict[str, Any],
-        recent_messages: list[dict[str, Any]],
-        user_content: str,
-        target: dict[str, Any],
-        members: list[dict[str, Any]],
-        effective_mode: str,
-        workspace_path: str | None,
-    ) -> str:
-        completed = [
-            m for m in recent_messages
-            if m.get("status") == "completed" and m.get("content")
-        ][-6:]
-
-        history_lines: list[str] = []
-        for m in completed:
-            body = str(m["content"]).strip().replace("\r", "")
-            if len(body) > 500:
-                body = body[:500] + "…"
-            diff_note = f" [changed_files={m['diff_files_count']}]" if m.get("diff_files_count") else ""
-            history_lines.append(f"- {m['sender_name']} (@{m['sender_id']}){diff_note}: {body}")
-
-        other_handles = [f"@{m['handle']}" for m in members if m["agent_id"] != target["agent_id"]]
-        handoff_hint = (
-            "If you recommend another team member take a concrete next step, append at most one optional block at the very end:\n"
-            '[HANDOFF target="@<handle>" mode="read-only|workspace-write"]concise next-step request[/HANDOFF]\n'
-            f"Available other handles: {', '.join(other_handles) or 'none'}. "
-            "Do NOT assume the handoff runs automatically; the user will review and approve it."
-        )
-
-        sections = [
-            f"You are {target['display_name']} (@{target['handle']}) collaborating inside MCP Bridge Group Chat ('{room['title']}').",
-            f"Execution mode for this turn: {effective_mode}.",
-        ]
-        if workspace_path:
-            sections.append(f"Bound workspace: {workspace_path}")
-        if effective_mode == TaskMode.READ_ONLY.value:
-            sections.append("Constraint: Read-only turn. Do NOT modify files or run destructive commands.")
-        else:
-            sections.append("Constraint: Stay strictly inside the bound workspace. Leave repository staging and remote commits to the user.")
-
-        if history_lines:
-            sections.append("Recent group chat context (compact summary):\n" + "\n".join(history_lines))
-
-        sections.append("Current user request:\n" + user_content.strip())
-        sections.append(handoff_hint)
-        return "\n\n".join(sections)
-
     def _execute_single_member(
         self,
         *,
@@ -322,6 +283,9 @@ class ChatRoomManager:
         message_id: str,
         target: dict[str, Any],
         prompt: str,
+        breakdown: dict[str, Any],
+        user_content: str,
+        members: list[dict[str, Any]],
         effective_mode: str,
         workspace_path: str | None,
         handle_map: dict[str, str],
@@ -329,6 +293,22 @@ class ChatRoomManager:
     ) -> None:
         t0 = time.monotonic()
         aid = target["agent_id"]
+        is_api = target.get("agent_kind") == "api"
+
+        def _invoke(current_prompt: str) -> dict[str, Any]:
+            return self.coordinator.run_direct_agent_task(
+                agent_id=aid,
+                workspace=workspace_path,
+                prompt=current_prompt,
+                mode=effective_mode,
+                initiated_by="group_chat",
+                lock_wait_timeout_sec=120.0 if effective_mode == TaskMode.WORKSPACE_WRITE.value else 0.0,
+                on_task_created=lambda tid: self.coordinator.store.update_chat_message(message_id, task_id=tid),
+                progress_hook=lambda note: self.coordinator.store.update_chat_message(
+                    message_id,
+                    content=note if not self.coordinator.store.get_chat_message(message_id)["content"] else self.coordinator.store.get_chat_message(message_id)["content"],
+                ),
+            )
 
         def _run_core() -> None:
             self.coordinator.store.update_chat_message(
@@ -336,29 +316,74 @@ class ChatRoomManager:
                 status=TaskStatus.RUNNING.value,
                 content="",
             )
+            active_breakdown = dict(breakdown)
             try:
-                res = self.coordinator.run_direct_agent_task(
-                    agent_id=aid,
-                    workspace=workspace_path,
-                    prompt=prompt,
-                    mode=effective_mode,
-                    initiated_by="group_chat",
-                    lock_wait_timeout_sec=120.0 if effective_mode == TaskMode.WORKSPACE_WRITE.value else 0.0,
-                    on_task_created=lambda tid: self.coordinator.store.update_chat_message(message_id, task_id=tid),
-                    progress_hook=lambda note: self.coordinator.store.update_chat_message(
-                        message_id,
-                        content=note if not self.coordinator.store.get_chat_message(message_id)["content"] else self.coordinator.store.get_chat_message(message_id)["content"],
-                    ),
-                )
+                res = _invoke(prompt)
+                err_msg = res.get("error_message") or res.get("error")
+                status = str(res.get("status") or TaskStatus.COMPLETED.value)
+
+                # Safe single-retry overflow recovery ONLY for read-only Custom API agents (spec §13.1).
+                # NEVER auto-retry uncertain CLI workspace-write tasks!
+                if (
+                    is_api
+                    and effective_mode == TaskMode.READ_ONLY.value
+                    and status == TaskStatus.FAILED.value
+                    and is_context_overflow_error(str(err_msg or ""))
+                ):
+                    self.coordinator.context_manager.compact_room(
+                        room["room_id"],
+                        reason="api_context_overflow_retry",
+                        force=True,
+                    )
+                    refreshed_msgs = self.coordinator.store.list_chat_messages(room["room_id"], limit=40)
+                    retry_shared = self.coordinator.context_manager.build_shared_room_context(
+                        room=room,
+                        recent_messages=refreshed_msgs,
+                        workspace_path=workspace_path,
+                        context_mode="light",
+                    )
+                    retry_assembled = self.coordinator.context_manager.assemble_prompt(
+                        shared=retry_shared,
+                        target=target,
+                        members=members,
+                        user_content=user_content,
+                        effective_mode=effective_mode,
+                    )
+                    active_breakdown = dict(retry_assembled["breakdown"])
+                    active_breakdown["compaction_applied"] = True
+                    active_breakdown["compaction_reason"] = "api_context_overflow_retry"
+                    res = _invoke(retry_assembled["prompt"])
+                    err_msg = res.get("error_message") or res.get("error")
+                    status = str(res.get("status") or TaskStatus.COMPLETED.value)
+
                 raw_text = str(res.get("result_summary") or res.get("text") or "").strip()
                 cleaned_text, handoffs = extract_handoffs(
                     raw_text,
                     from_agent=aid,
                     handle_to_agent=handle_map,
                 )
-                status = str(res.get("status") or TaskStatus.COMPLETED.value)
-                err_msg = res.get("error_message") or res.get("error")
                 changed_files = res.get("changed_files") or []
+                raw_usage = (res.get("result") or {}).get("token_usage") if isinstance(res.get("result"), dict) else None
+                in_actual, out_actual, quality = extract_actual_token_usage(raw_usage)
+                out_est = estimate_tokens(raw_text)
+
+                self.coordinator.store.record_context_usage(
+                    room_id=room["room_id"],
+                    message_id=message_id,
+                    task_id=res.get("task_id"),
+                    agent_handle=target["handle"],
+                    model_used=res.get("model"),
+                    context_mode=str(active_breakdown.get("context_mode") or room.get("context_mode") or "balanced"),
+                    input_tokens_actual=in_actual,
+                    input_tokens_estimated=int(active_breakdown.get("total_estimated") or 0),
+                    output_tokens_actual=out_actual,
+                    output_tokens_estimated=out_est,
+                    breakdown=active_breakdown,
+                    token_count_quality=quality,
+                    compaction_applied=bool(active_breakdown.get("compaction_applied")),
+                    compaction_reason=active_breakdown.get("compaction_reason"),
+                )
+
                 self.coordinator.store.update_chat_message(
                     message_id,
                     status=status,
@@ -394,6 +419,24 @@ class ChatRoomManager:
         else:
             _run_core()
 
+    def _try_handle_slash_command(self, room: dict[str, Any], clean_content: str) -> dict[str, Any] | None:
+        """Intercept Crew room slash commands (/context, /compact, /context light|balanced|deep) locally."""
+        lower = clean_content.strip().lower()
+        room_id = room["room_id"]
+        if lower == "/context":
+            ctx = self.coordinator.context_manager.inspect_room_context(room_id)
+            return {"slash_command": "context", "open_context_inspector": True, "context": ctx}
+        if lower in {"/context light", "/context balanced", "/context deep"}:
+            mode = lower.split()[1]
+            updated = self.update_room(room_id, context_mode=mode)
+            ctx = self.coordinator.context_manager.inspect_room_context(room_id)
+            return {"slash_command": "context_mode", "context_mode": mode, "room": updated, "context": ctx}
+        if lower == "/compact":
+            res = self.coordinator.context_manager.compact_room(room_id, reason="slash_compact", force=True)
+            ctx = self.coordinator.context_manager.inspect_room_context(room_id)
+            return {"slash_command": "compact", "compaction": res, "context": ctx}
+        return None
+
     def send_message(
         self,
         *,
@@ -401,6 +444,7 @@ class ChatRoomManager:
         content: str,
         mode: str | None = None,
         workspace_path: str | None = None,
+        context_mode: str | None = None,
     ) -> dict[str, Any]:
         room = self.coordinator.store.get_chat_room(room_id)
         if room is None:
@@ -409,9 +453,18 @@ class ChatRoomManager:
         if not clean_content:
             raise ValueError("消息内容不能为空。")
 
+        # Intercept Crew room slash commands before routing to agents (spec §12.3).
+        slash_res = self._try_handle_slash_command(room, clean_content)
+        if slash_res is not None:
+            return slash_res
+
         effective_mode = (mode or room.get("default_mode") or TaskMode.READ_ONLY.value).strip()
         if effective_mode not in {TaskMode.READ_ONLY.value, TaskMode.WORKSPACE_WRITE.value}:
             raise ValueError("mode must be 'read-only' or 'workspace-write'.")
+
+        effective_ctx_mode = (context_mode or room.get("context_mode") or "balanced").strip().lower()
+        if effective_ctx_mode not in VALID_CONTEXT_MODES:
+            effective_ctx_mode = "balanced"
 
         effective_ws = workspace_path if workspace_path is not None else room.get("workspace_path")
         if effective_ws and effective_ws.strip():
@@ -436,7 +489,14 @@ class ChatRoomManager:
         targets = self.parse_mentions(clean_content, members=members, mode=effective_mode)
         handle_map = self._build_handle_map(members)
 
-        recent_before = self.coordinator.store.list_chat_messages(room_id, limit=20)
+        recent_before = self.coordinator.store.list_chat_messages(room_id, limit=60)
+        shared_ctx = self.coordinator.context_manager.build_shared_room_context(
+            room=room,
+            recent_messages=recent_before,
+            workspace_path=effective_ws,
+            context_mode=effective_ctx_mode,
+        )
+
         user_msg = self.coordinator.store.create_chat_message(
             room_id=room_id,
             sender_type="user",
@@ -455,18 +515,18 @@ class ChatRoomManager:
                 "message_id": user_msg["message_id"],
                 "targets": [t["agent_id"] for t in targets],
                 "mode": effective_mode,
+                "context_mode": effective_ctx_mode,
                 "workspace": effective_ws,
             },
         )
 
         dispatched_msgs: list[dict[str, Any]] = []
-        write_jobs: list[tuple[dict[str, Any], dict[str, Any], str]] = []
-        parallel_jobs: list[tuple[dict[str, Any], dict[str, Any], str, str]] = []
+        write_jobs: list[tuple[dict[str, Any], dict[str, Any], str, dict[str, Any]]] = []
+        parallel_jobs: list[tuple[dict[str, Any], dict[str, Any], str, dict[str, Any], str]] = []
 
         for target in targets:
             target_mode = effective_mode
             if target_mode == TaskMode.WORKSPACE_WRITE.value and not target.get("can_write_workspace", True):
-                # API models gracefully downgrade to read-only advisory instead of failing the whole turn.
                 target_mode = TaskMode.READ_ONLY.value
 
             agent_msg = self.coordinator.store.create_chat_message(
@@ -481,23 +541,20 @@ class ChatRoomManager:
                 model_used=target.get("selected_model"),
             )
             dispatched_msgs.append(agent_msg)
-            prompt = self._build_compact_prompt(
-                room=room,
-                recent_messages=recent_before,
-                user_content=clean_content,
+            assembled = self.coordinator.context_manager.assemble_prompt(
+                shared=shared_ctx,
                 target=target,
                 members=members,
+                user_content=clean_content,
                 effective_mode=target_mode,
-                workspace_path=effective_ws,
             )
 
             if target_mode == TaskMode.WORKSPACE_WRITE.value:
-                write_jobs.append((agent_msg, target, prompt))
+                write_jobs.append((agent_msg, target, assembled["prompt"], assembled["breakdown"]))
             else:
-                parallel_jobs.append((agent_msg, target, prompt, target_mode))
+                parallel_jobs.append((agent_msg, target, assembled["prompt"], assembled["breakdown"], target_mode))
 
-        # Launch read-only / API targets concurrently
-        for agent_msg, target, prompt, target_mode in parallel_jobs:
+        for agent_msg, target, prompt, breakdown, target_mode in parallel_jobs:
             threading.Thread(
                 target=self._execute_single_member,
                 kwargs={
@@ -505,6 +562,9 @@ class ChatRoomManager:
                     "message_id": agent_msg["message_id"],
                     "target": target,
                     "prompt": prompt,
+                    "breakdown": breakdown,
+                    "user_content": clean_content,
+                    "members": members,
                     "effective_mode": target_mode,
                     "workspace_path": effective_ws,
                     "handle_map": handle_map,
@@ -514,15 +574,17 @@ class ChatRoomManager:
                 daemon=True,
             ).start()
 
-        # Launch workspace-write CLI targets sequentially in exact mention order
         if write_jobs:
             def _run_write_sequence() -> None:
-                for agent_msg, target, prompt in write_jobs:
+                for agent_msg, target, prompt, breakdown in write_jobs:
                     self._execute_single_member(
                         room=room,
                         message_id=agent_msg["message_id"],
                         target=target,
                         prompt=prompt,
+                        breakdown=breakdown,
+                        user_content=clean_content,
+                        members=members,
                         effective_mode=TaskMode.WORKSPACE_WRITE.value,
                         workspace_path=effective_ws,
                         handle_map=handle_map,
@@ -565,7 +627,8 @@ class ChatRoomManager:
         if effective_mode == TaskMode.WORKSPACE_WRITE.value and not ws:
             raise ValueError("该接力需要写入代码，请先为群聊绑定白名单工作区。")
 
-        recent = self.coordinator.store.list_chat_messages(room["room_id"], limit=20)
+        recent = self.coordinator.store.list_chat_messages(room["room_id"], limit=40)
+        source_msg = self.coordinator.store.get_chat_message(handoff["source_message_id"])
         handle_map = self._build_handle_map(members)
 
         agent_msg = self.coordinator.store.create_chat_message(
@@ -590,14 +653,29 @@ class ChatRoomManager:
             details={"handoff_id": handoff_id, "room_id": room["room_id"], "from_agent": handoff["from_agent"]},
         )
 
-        prompt = self._build_compact_prompt(
+        # Build structured Handoff Brief (spec §4.4) instead of dumping source agent's raw history
+        brief = build_handoff_brief(
+            from_agent=handoff["from_agent"],
+            target_agent=target["handle"],
+            suggested_prompt=handoff["suggested_prompt"],
+            suggested_mode=effective_mode,
+            workspace_path=ws,
+            source_message=source_msg,
+            recent_completed=recent,
+        )
+        shared_ctx = self.coordinator.context_manager.build_shared_room_context(
             room=room,
             recent_messages=recent,
-            user_content=f"[User-approved handoff from @{handoff['from_agent']}]\n{handoff['suggested_prompt']}",
+            workspace_path=ws,
+            context_mode=str(room.get("context_mode") or "balanced"),
+        )
+        assembled = self.coordinator.context_manager.assemble_prompt(
+            shared=shared_ctx,
             target=target,
             members=members,
+            user_content=handoff["suggested_prompt"],
             effective_mode=effective_mode,
-            workspace_path=ws,
+            handoff_brief=brief,
         )
         threading.Thread(
             target=self._execute_single_member,
@@ -605,7 +683,10 @@ class ChatRoomManager:
                 "room": room,
                 "message_id": agent_msg["message_id"],
                 "target": target,
-                "prompt": prompt,
+                "prompt": assembled["prompt"],
+                "breakdown": assembled["breakdown"],
+                "user_content": handoff["suggested_prompt"],
+                "members": members,
                 "effective_mode": effective_mode,
                 "workspace_path": ws,
                 "handle_map": handle_map,
